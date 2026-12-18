@@ -2,7 +2,7 @@
   "id": "slender",
   "title": "Slender: The Eight Pages",
   "type": "mod",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "requires_vanilla": {
     "files": ["Slender - The Eight Pages.exe"],
     "sha256": {

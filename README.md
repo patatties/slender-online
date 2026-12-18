@@ -21,12 +21,17 @@ bestanden van het spel aan te raken.
   DPI-schaling maakt het beeld niet wazig (het spelproces is PerMonitorV2).
 - **Framerate**: standaard begrensd op de refresh rate van de monitor waar het venster op staat
   (QPC-pacer); de spelsnelheid verandert niet.
-- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.2.0`).
+- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.3.0`).
 - **State**: alles in `Documenten\My Games\Slender\` (`config\launcher.ini`,
   `config\playerprefs.txt`, `logs\`, `cache\`, `saves\`). Niets naast de exe, niets in het register.
 - **Self-update**: de launcher kijkt bij het starten naar de nieuwste release van
   `patatties/slender-online`, verifieert SHA-256 van de downloads en werkt de mod en zichzelf bij.
   Offline of uitgesteld (Options → Defer updates): gewoon starten.
+- **VFS (v0.3.0)**: in de repack (`Slender.exe`) staan de vanilla-bestanden ruw in de exe; alleen
+  de loader-subset (±23 MB) gaat naar `%TEMP%\Slender-online`. De DLL serveert de rest
+  (`sharedassets0.assets`, 100,7 MB) rechtstreeks uit de exe via de VFS-hooks. De launcher geeft de
+  exe door met `--vfs-exe <pad>`. Zonder die optie (de losse mod-route via TwoFly) leest de game
+  gewoon uit de vanilla-map.
 
 ## Gebruiken
 
@@ -38,7 +43,7 @@ Vanaf de opdrachtregel:
 ```
 slender_launcher.exe [--game "<pad>\Slender - The Eight Pages.exe"] [--no-ui]
                      [--res 3440x1440] [--windowed|--borderless|--fullscreen]
-                     [--fps refresh|60|100|144|off] [--no-update]
+                     [--fps refresh|60|100|144|off] [--no-update] [--vfs-exe <repack.exe>]
 slender_launcher.exe --update-only [--no-ui]      # headless updaten (TwoFly UPDATE)
 ```
 
@@ -73,6 +78,7 @@ Zet in `..\work\release\<versie>\` klaar (publiceert niets):
 |---|---|
 | `slender-mod-<ver>.zip` | mod-pakket: `launcher/slender_launcher.exe`, `launcher/slender_mod.dll`, `launcher/twofly.json`, `README.md` |
 | `slender-launcher-<ver>.exe` | losse launcher-exe voor de in-place self-update |
+| `slender-repack-stub-<ver>.exe` | stub-deel voor de repack self-update (onze eigen code; wordt meegebouwd in `..\repack`, nooit in deze repo) |
 | `twofly.json` | manifest van deze versie |
 | `checksums.txt` | SHA-256 van elk asset (ook `twofly.json`) |
 | `release-notes-v<ver>.txt` | kopie van de release notes (tekst voor de GitHub-release) |
@@ -91,6 +97,7 @@ src/launcher/update.cpp     self-update (GitHub releases, SHA-256, in-place exe-
 src/hook/state_hooks.cpp    bestands-, registry-, dialoog- en audiohooks
 src/hook/d3d9.cpp           D3D9/Ex-hooks, resoluties, venstermodi, pacer, overlay, screenshots
 src/hook/dllmain.cpp        DLL-init, DPI, crash-logging, detach
+src/hook/vfs.cpp            VFS: vanilla-bestanden uit de repack-exe (trailer/index, virtuele handles)
 docs/design.md              ontwerp en gemeten gedrag
 release-notes/              release notes per versie
 tools/release.ps1           release-assets klaarzetten
@@ -100,7 +107,9 @@ tools/release.ps1           release-assets klaarzetten
 
 - v0.2.0 — productie-mod: launcher, resoluties/ultrawide, framerate-begrenzing, stateless state,
   versienummer in het hoofdmenu, self-update.
-- Volgende fase: repack naar één `Slender.exe` met VFS (zie `docs/design.md` §5).
+- v0.3.0 — VFS-hooks (repack-route), `--vfs-exe` + readiness-gate in de launcher, geforceerde
+  ScreenManager-resolutie op een verse state, release met `slender-repack-stub-0.3.0.exe`.
+- Repack: lokaal `C:\DEV\GamesDev\slender\repack\` → `dist\Slender.exe` (één exe, geen .bin).
 
 Slender: The Eight Pages is een handelsmerk van de respectievelijke eigenaren. Dit is een
 onofficieel fanproject zonder banden met de rechthebbenden.

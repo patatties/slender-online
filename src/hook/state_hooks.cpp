@@ -7,6 +7,7 @@
 // - mutes audio (waveOut/waveIn return an error) in test mode
 #include "hook.h"
 #include "iat.h"
+#include "vfs.h"
 #include "../common/log.h"
 #include <shlobj.h>
 #include <mmsystem.h>
@@ -46,6 +47,27 @@ typedef BOOL (WINAPI* MoveFileExW_t)(LPCWSTR, LPCWSTR, DWORD);
 typedef BOOL (WINAPI* CopyFileW_t)(LPCWSTR, LPCWSTR, BOOL);
 typedef HANDLE (WINAPI* FindFirstFileW_t)(LPCWSTR, LPWIN32_FIND_DATAW);
 typedef HANDLE (WINAPI* FindFirstFileA_t)(LPCSTR, LPWIN32_FIND_DATAA);
+typedef BOOL (WINAPI* FindNextFileW_t)(HANDLE, LPWIN32_FIND_DATAW);
+typedef BOOL (WINAPI* FindNextFileA_t)(HANDLE, LPWIN32_FIND_DATAA);
+typedef BOOL (WINAPI* FindClose_t)(HANDLE);
+typedef DWORD (WINAPI* GetFileAttributesA_t)(LPCSTR);
+typedef BOOL (WINAPI* GetFileAttributesExW_t)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
+typedef BOOL (WINAPI* GetFileAttributesExA_t)(LPCSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
+typedef BOOL (WINAPI* CreateDirectoryA_t)(LPCSTR, LPSECURITY_ATTRIBUTES);
+typedef BOOL (WINAPI* ReadFile_t)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+typedef DWORD (WINAPI* SetFilePointer_t)(HANDLE, LONG, PLONG, DWORD);
+typedef BOOL (WINAPI* SetFilePointerEx_t)(HANDLE, LARGE_INTEGER, PLARGE_INTEGER, DWORD);
+typedef DWORD (WINAPI* GetFileSize_t)(HANDLE, LPDWORD);
+typedef BOOL (WINAPI* GetFileSizeEx_t)(HANDLE, PLARGE_INTEGER);
+typedef BOOL (WINAPI* GetFileInfoBH_t)(HANDLE, LPBY_HANDLE_FILE_INFORMATION);
+typedef BOOL (WINAPI* CloseHandle_t)(HANDLE);
+typedef HANDLE (WINAPI* CreateFileMappingW_t)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCWSTR);
+typedef HANDLE (WINAPI* CreateFileMappingA_t)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+typedef LPVOID (WINAPI* MapViewOfFile_t)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+typedef LPVOID (WINAPI* MapViewOfFileEx_t)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID);
+typedef BOOL (WINAPI* UnmapViewOfFile_t)(LPCVOID);
+typedef BOOL (WINAPI* PathFileExistsW_t)(LPCWSTR);
+typedef BOOL (WINAPI* PathIsDirectoryW_t)(LPCWSTR);
 typedef HMODULE (WINAPI* LoadLibraryA_t)(LPCSTR);
 typedef HMODULE (WINAPI* LoadLibraryW_t)(LPCWSTR);
 typedef FARPROC (WINAPI* GetProcAddress_t)(HMODULE, LPCSTR);
@@ -61,6 +83,27 @@ static MoveFileExW_t oMoveFileExW;
 static CopyFileW_t oCopyFileW;
 static FindFirstFileW_t oFindFirstFileW;
 static FindFirstFileA_t oFindFirstFileA;
+static FindNextFileW_t oFindNextFileW;
+static FindNextFileA_t oFindNextFileA;
+static FindClose_t oFindClose;
+static GetFileAttributesA_t oGetFileAttributesA;
+static GetFileAttributesExW_t oGetFileAttributesExW;
+static GetFileAttributesExA_t oGetFileAttributesExA;
+static CreateDirectoryA_t oCreateDirectoryA;
+static ReadFile_t oReadFile;
+static SetFilePointer_t oSetFilePointer;
+static SetFilePointerEx_t oSetFilePointerEx;
+static GetFileSize_t oGetFileSize;
+static GetFileSizeEx_t oGetFileSizeEx;
+static GetFileInfoBH_t oGetFileInformationByHandle;
+static CloseHandle_t oCloseHandle;
+static CreateFileMappingW_t oCreateFileMappingW;
+static CreateFileMappingA_t oCreateFileMappingA;
+static MapViewOfFile_t oMapViewOfFile;
+static MapViewOfFileEx_t oMapViewOfFileEx;
+static UnmapViewOfFile_t oUnmapViewOfFile;
+static PathFileExistsW_t oPathFileExistsW;
+static PathIsDirectoryW_t oPathIsDirectoryW;
 static LoadLibraryA_t oLoadLibraryA;
 static LoadLibraryW_t oLoadLibraryW;
 static GetProcAddress_t oGetProcAddress;
@@ -123,6 +166,11 @@ static HANDLE WINAPI hCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSEC
         Log("CreateFileW %s [access=%X disp=%d]", WideToUtf8(name ? name : L"(null)").c_str(), access, disp);
     if (!redirect.empty())
         return oCreateFileW(redirect.c_str(), access, share, sa, disp, flags, tmpl);
+    if (slvfs::VfsActive()) {
+        if (writeIntent) { slvfs::VfsPrepareWrite(name); return oCreateFileW(name, access, share, sa, disp, flags, tmpl); }
+        HANDLE vh = nullptr;
+        if (slvfs::VfsTryOpen(name, access, disp, flags, &vh)) return vh;
+    }
     return oCreateFileW(name, access, share, sa, disp, flags, tmpl);
 }
 
@@ -139,6 +187,11 @@ static HANDLE WINAPI hCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECU
         return oCreateFileW(redirect.c_str(), access, share, sa, disp, flags, tmpl);
     }
     Log("CreateFileA %s [access=%X disp=%d]", name ? name : "(null)", access, disp);
+    if (slvfs::VfsActive()) {
+        if (writeIntent) { slvfs::VfsPrepareWrite(w.c_str()); return oCreateFileA(name, access, share, sa, disp, flags, tmpl); }
+        HANDLE vh = nullptr;
+        if (slvfs::VfsTryOpen(w.c_str(), access, disp, flags, &vh)) return vh;
+    }
     return oCreateFileA(name, access, share, sa, disp, flags, tmpl);
 }
 
@@ -158,14 +211,83 @@ static BOOL WINAPI hCreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa) {
         }
     }
     Log("CreateDirectoryW %s", WideToUtf8(name ? name : L"(null)").c_str());
+    if (slvfs::VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(name, &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE;
+        slvfs::VfsEnsureParents(name);
+    }
     return oCreateDirectoryW(name, sa);
+}
+
+static BOOL WINAPI hCreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa) {
+    if (!HookActive()) return oCreateDirectoryA(name, sa);
+    if (slvfs::VfsActive()) {
+        std::wstring w = Utf8ToWide(name);
+        std::wstring redirect;
+        if (g_gameDir[0] && !w.empty()) {
+            wchar_t full[MAX_PATH * 2];
+            if (GetFullPathNameW(w.c_str(), MAX_PATH * 2, full, nullptr) > 0 && StartsWithCI(full, g_gameDir)) {
+                redirect = std::wstring(g_stateDir) + L"\\cache\\" + (full + wcslen(g_gameDir) + 1);
+                MakeDirs(redirect);
+                return oCreateDirectoryW(redirect.c_str(), sa);
+            }
+        }
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(w.c_str(), &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE;
+        slvfs::VfsEnsureParents(w.c_str());
+    }
+    return oCreateDirectoryA(name, sa);
 }
 
 static DWORD WINAPI hGetFileAttributesW(LPCWSTR name) {
     if (!HookActive()) return oGetFileAttributesW(name);
+    if (slvfs::VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(name, &a, &sz)) return a;
+    }
     DWORD r = oGetFileAttributesW(name);
     Log("GetFileAttributesW %s -> %s(%08lX)", WideToUtf8(name ? name : L"(null)").c_str(), r == INVALID_FILE_ATTRIBUTES ? "missing" : "ok", r);
     return r;
+}
+static DWORD WINAPI hGetFileAttributesA(LPCSTR name) {
+    if (!HookActive()) return oGetFileAttributesA(name);
+    if (slvfs::VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(Utf8ToWide(name).c_str(), &a, &sz)) return a;
+    }
+    DWORD r = oGetFileAttributesA(name);
+    Log("GetFileAttributesA %s -> %08lX", name ? name : "(null)", r);
+    return r;
+}
+static BOOL WINAPI hGetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOID info) {
+    if (!HookActive()) return oGetFileAttributesExW(name, lvl, info);
+    if (slvfs::VfsActive() && lvl == GetFileExInfoStandard) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(name, &a, &sz)) {
+            auto* d = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info);
+            memset(d, 0, sizeof *d);
+            d->dwFileAttributes = a;
+            d->nFileSizeHigh = (DWORD)(sz >> 32);
+            d->nFileSizeLow = (DWORD)sz;
+            return TRUE;
+        }
+    }
+    return oGetFileAttributesExW(name, lvl, info);
+}
+static BOOL WINAPI hGetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOID info) {
+    if (!HookActive()) return oGetFileAttributesExA(name, lvl, info);
+    if (slvfs::VfsActive() && lvl == GetFileExInfoStandard) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(Utf8ToWide(name).c_str(), &a, &sz)) {
+            auto* d = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info);
+            memset(d, 0, sizeof *d);
+            d->dwFileAttributes = a;
+            d->nFileSizeHigh = (DWORD)(sz >> 32);
+            d->nFileSizeLow = (DWORD)sz;
+            return TRUE;
+        }
+    }
+    return oGetFileAttributesExA(name, lvl, info);
 }
 static BOOL WINAPI hDeleteFileW(LPCWSTR name) {
     if (!HookActive()) return oDeleteFileW(name);
@@ -188,17 +310,183 @@ static BOOL WINAPI hCopyFileW(LPCWSTR a, LPCWSTR b, BOOL fail) {
     Log("CopyFileW %s -> %s", WideToUtf8(a ? a : L"(null)").c_str(), WideToUtf8(b ? b : L"(null)").c_str());
     return oCopyFileW(a, b, fail);
 }
+static void ConvFindA(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA& a) {
+    memset(&a, 0, sizeof a);
+    a.dwFileAttributes = w.dwFileAttributes;
+    a.ftCreationTime = w.ftCreationTime;
+    a.ftLastAccessTime = w.ftLastAccessTime;
+    a.ftLastWriteTime = w.ftLastWriteTime;
+    a.nFileSizeHigh = w.nFileSizeHigh;
+    a.nFileSizeLow = w.nFileSizeLow;
+    WideCharToMultiByte(CP_ACP, 0, w.cFileName, -1, a.cFileName, MAX_PATH, nullptr, nullptr);
+    WideCharToMultiByte(CP_ACP, 0, w.cAlternateFileName, -1, a.cAlternateFileName, 14, nullptr, nullptr);
+}
 static HANDLE WINAPI hFindFirstFileW(LPCWSTR name, LPWIN32_FIND_DATAW fd) {
     if (!HookActive()) return oFindFirstFileW(name, fd);
+    HANDLE vh = nullptr;
+    if (slvfs::VfsActive() && slvfs::VfsFindFirst(name, fd, &vh)) return vh;
     HANDLE h = oFindFirstFileW(name, fd);
     Log("FindFirstFileW %s -> %p", WideToUtf8(name ? name : L"(null)").c_str(), h);
     return h;
 }
 static HANDLE WINAPI hFindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd) {
     if (!HookActive()) return oFindFirstFileA(name, fd);
+    if (slvfs::VfsActive()) {
+        WIN32_FIND_DATAW wd{};
+        HANDLE vh = nullptr;
+        if (slvfs::VfsFindFirst(Utf8ToWide(name).c_str(), &wd, &vh)) { ConvFindA(wd, *fd); return vh; }
+    }
     HANDLE h = oFindFirstFileA(name, fd);
     Log("FindFirstFileA %s -> %p", name ? name : "(null)", h);
     return h;
+}
+static BOOL WINAPI hFindNextFileW(HANDLE h, LPWIN32_FIND_DATAW fd) {
+    if (!HookActive()) return oFindNextFileW(h, fd);
+    if (slvfs::VfsIsFindHandle(h)) return slvfs::VfsFindNext(h, fd) ? TRUE : FALSE;
+    return oFindNextFileW(h, fd);
+}
+static BOOL WINAPI hFindNextFileA(HANDLE h, LPWIN32_FIND_DATAA fd) {
+    if (!HookActive()) return oFindNextFileA(h, fd);
+    if (slvfs::VfsIsFindHandle(h)) {
+        WIN32_FIND_DATAW wd{};
+        if (!slvfs::VfsFindNext(h, &wd)) return FALSE;
+        ConvFindA(wd, *fd);
+        return TRUE;
+    }
+    return oFindNextFileA(h, fd);
+}
+static BOOL WINAPI hFindClose(HANDLE h) {
+    if (!HookActive()) return oFindClose(h);
+    if (slvfs::VfsIsFindHandle(h) && slvfs::VfsFindClose(h)) return TRUE;
+    return oFindClose(h);
+}
+static BOOL WINAPI hCloseHandle(HANDLE h) {
+    if (!HookActive()) return oCloseHandle(h);
+    if (slvfs::VfsIsHandle(h) && slvfs::VfsClose(h)) return TRUE;
+    return oCloseHandle(h);
+}
+static BOOL WINAPI hReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+    if (!HookActive()) return oReadFile(h, buf, n, got, ov);
+    if (slvfs::VfsIsHandle(h)) {
+        if (ov) Log("vfs: ReadFile with OVERLAPPED on a virtual file (served synchronously)");
+        DWORD g = 0;
+        BOOL ok = slvfs::VfsRead(h, buf, n, &g) ? TRUE : FALSE;
+        if (got) *got = g;
+        return ok;
+    }
+    return oReadFile(h, buf, n, got, ov);
+}
+static DWORD WINAPI hSetFilePointer(HANDLE h, LONG dist, PLONG high, DWORD method) {
+    if (!HookActive()) return oSetFilePointer(h, dist, high, method);
+    if (slvfs::VfsIsHandle(h)) {
+        int64_t d = (int64_t)dist;
+        if (high) d |= ((int64_t)*high << 32);
+        int64_t np = 0;
+        if (!slvfs::VfsSeek(h, d, method, &np)) return INVALID_SET_FILE_POINTER;
+        if (high) *high = (LONG)((uint64_t)np >> 32);
+        return (DWORD)((uint64_t)np & 0xFFFFFFFFu);
+    }
+    return oSetFilePointer(h, dist, high, method);
+}
+static BOOL WINAPI hSetFilePointerEx(HANDLE h, LARGE_INTEGER dist, PLARGE_INTEGER newPos, DWORD method) {
+    if (!HookActive()) return oSetFilePointerEx(h, dist, newPos, method);
+    if (slvfs::VfsIsHandle(h)) {
+        int64_t np = 0;
+        if (!slvfs::VfsSeek(h, dist.QuadPart, method, &np)) return FALSE;
+        if (newPos) newPos->QuadPart = np;
+        return TRUE;
+    }
+    return oSetFilePointerEx(h, dist, newPos, method);
+}
+static DWORD WINAPI hGetFileSize(HANDLE h, LPDWORD high) {
+    if (!HookActive()) return oGetFileSize(h, high);
+    if (slvfs::VfsIsHandle(h)) {
+        uint64_t sz = 0;
+        if (!slvfs::VfsSize(h, &sz)) return INVALID_FILE_SIZE;
+        if (high) *high = (DWORD)(sz >> 32);
+        return (DWORD)(sz & 0xFFFFFFFFu);
+    }
+    return oGetFileSize(h, high);
+}
+static BOOL WINAPI hGetFileSizeEx(HANDLE h, PLARGE_INTEGER sz) {
+    if (!HookActive()) return oGetFileSizeEx(h, sz);
+    if (slvfs::VfsIsHandle(h)) {
+        uint64_t s = 0;
+        if (!slvfs::VfsSize(h, &s)) return FALSE;
+        sz->QuadPart = (LONGLONG)s;
+        return TRUE;
+    }
+    return oGetFileSizeEx(h, sz);
+}
+static BOOL WINAPI hGetFileInformationByHandle(HANDLE h, LPBY_HANDLE_FILE_INFORMATION info) {
+    if (!HookActive()) return oGetFileInformationByHandle(h, info);
+    if (slvfs::VfsIsHandle(h)) return slvfs::VfsInfo(h, info) ? TRUE : FALSE;
+    return oGetFileInformationByHandle(h, info);
+}
+static HANDLE WINAPI hCreateFileMappingW(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCWSTR name) {
+    if (!HookActive()) return oCreateFileMappingW(h, sa, prot, hi, lo, name);
+    if (slvfs::VfsIsHandle(h)) {
+        HANDLE m = nullptr;
+        if (slvfs::VfsCreateMapping(h, &m)) return m;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oCreateFileMappingW(h, sa, prot, hi, lo, name);
+}
+static HANDLE WINAPI hCreateFileMappingA(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCSTR name) {
+    if (!HookActive()) return oCreateFileMappingA(h, sa, prot, hi, lo, name);
+    if (slvfs::VfsIsHandle(h)) {
+        HANDLE m = nullptr;
+        if (slvfs::VfsCreateMapping(h, &m)) { Log("vfs createmappingA h=%p prot=%X -> %p", h, prot, m); return m; }
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oCreateFileMappingA(h, sa, prot, hi, lo, name);
+}
+static LPVOID WINAPI hMapViewOfFile(HANDLE hMap, DWORD access, DWORD hi, DWORD lo, SIZE_T bytes) {
+    if (!HookActive()) return oMapViewOfFile(hMap, access, hi, lo, bytes);
+    if (slvfs::VfsIsMapHandle(hMap)) {
+        uint64_t off = ((uint64_t)hi << 32) | lo;
+        void* p = nullptr;
+        if (slvfs::VfsMapView(hMap, off, bytes, &p)) { Log("vfs mapview h=%p off=%llu bytes=%zu -> %p", hMap, off, (size_t)bytes, p); return p; }
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oMapViewOfFile(hMap, access, hi, lo, bytes);
+}
+static LPVOID WINAPI hMapViewOfFileEx(HANDLE hMap, DWORD access, DWORD hi, DWORD lo, SIZE_T bytes, LPVOID base) {
+    if (!HookActive()) return oMapViewOfFileEx(hMap, access, hi, lo, bytes, base);
+    if (slvfs::VfsIsMapHandle(hMap)) {
+        uint64_t off = ((uint64_t)hi << 32) | lo;
+        void* p = nullptr;
+        if (slvfs::VfsMapView(hMap, off, bytes, &p)) return p;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oMapViewOfFileEx(hMap, access, hi, lo, bytes, base);
+}
+static BOOL WINAPI hUnmapViewOfFile(LPCVOID p) {
+    if (!HookActive()) return oUnmapViewOfFile(p);
+    if (slvfs::VfsUnmapView(const_cast<void*>(p))) return TRUE;
+    return oUnmapViewOfFile(p);
+}
+// Unity checks asset files with SHLWAPI!PathFileExistsW / PathIsDirectoryW (own module IAT, so it
+// bypasses our kernel32 hooks). Without these the engine thinks sharedassets0.assets is missing.
+static BOOL WINAPI hPathFileExistsW(LPCWSTR p) {
+    if (!HookActive()) return oPathFileExistsW(p);
+    if (slvfs::VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(p, &a, &sz)) return TRUE;
+    }
+    return oPathFileExistsW(p);
+}
+static BOOL WINAPI hPathIsDirectoryW(LPCWSTR p) {
+    if (!HookActive()) return oPathIsDirectoryW(p);
+    if (slvfs::VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (slvfs::VfsGetAttributes(p, &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE;
+    }
+    return oPathIsDirectoryW(p);
 }
 
 // ------------------------------------------------------------- lib loading ----
@@ -288,6 +576,29 @@ static RegQueryValueExA_t oRegQueryValueExA;
 static RegSetValueExA_t oRegSetValueExA;
 
 static const wchar_t* kRegRoot = L"Software\\Parsec Productions\\Slender";
+// v0.3.0: the launcher owns the display settings (Unity's ScreenSelector dialog is skipped), so the
+// ScreenManager values Unity reads from PlayerPrefs at start are answered with the chosen
+// resolution/mode. Without this the game's initial D3DPRESENT_PARAMETERS (and therefore its UI
+// layout / Screen.width) is uninitialised garbage on a fresh state dir.
+static int g_forcedResW = 0, g_forcedResH = 0, g_forcedMode = 0; // mode 0 windowed, 1 borderless, 2 fullscreen
+static void LoadForcedDisplay() {
+    wchar_t res[64] = L"", mode[32] = L"";
+    if (GetEnvironmentVariableW(L"SLENDERMOD_RES", res, 64) > 0)
+        swscanf(res, L"%dx%d", &g_forcedResW, &g_forcedResH);
+    if (g_forcedResW < 320 || g_forcedResH < 200) { g_forcedResW = 0; g_forcedResH = 0; }
+    if (GetEnvironmentVariableW(L"SLENDERMOD_MODE", mode, 32) > 0) {
+        if (_wcsicmp(mode, L"fullscreen") == 0) g_forcedMode = 2;
+        else if (_wcsicmp(mode, L"borderless") == 0) g_forcedMode = 1;
+        else g_forcedMode = 0;
+    }
+}
+static bool ForcedScreenValue(const std::wstring& nl, DWORD* value) {
+    if (!g_forcedResW) return false;
+    if (nl.rfind(L"screenmanager resolution width", 0) == 0) { *value = (DWORD)g_forcedResW; return true; }
+    if (nl.rfind(L"screenmanager resolution height", 0) == 0) { *value = (DWORD)g_forcedResH; return true; }
+    if (nl.rfind(L"screenmanager is fullscreen mode", 0) == 0) { *value = g_forcedMode == 2 ? 1u : 0u; return true; }
+    return false;
+}
 struct FakeKey { DWORD magic; std::wstring path; };
 static const DWORD kFakeMagic = 0x534C4E44; // 'SLND'
 
@@ -485,6 +796,21 @@ static LONG WINAPI hRegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD 
                 return ERROR_SUCCESS;
             }
         }
+        // launcher-owned display settings: answer the ScreenManager values with the chosen resolution
+        {
+            DWORD fv = 0;
+            if (ForcedScreenValue(nl, &fv)) {
+                if (type) *type = REG_DWORD;
+                if (cb) {
+                    if (!data) { *cb = 4; }
+                    else if (*cb < 4) { *cb = 4; return ERROR_MORE_DATA; }
+                    else { memcpy(data, &fv, 4); *cb = 4; }
+                }
+                Log("RegQueryValueExW %s\\%s -> HIT 4 bytes (fake, forced display %dx%d mode=%d)", WideToUtf8(fk->path).c_str(),
+                    WideToUtf8(name ? name : L"(default)").c_str(), g_forcedResW, g_forcedResH, g_forcedMode);
+                return ERROR_SUCCESS;
+            }
+        }
         if (cb) *cb = 0;
         Log("RegQueryValueExW %s\\%s -> MISS (fake)", WideToUtf8(fk->path).c_str(), WideToUtf8(name ? name : L"(default)").c_str());
         return ERROR_FILE_NOT_FOUND;
@@ -601,6 +927,7 @@ static void Hook(HMODULE m, const char* dll, const char* fn, void* hook, void** 
 void InstallStateHooks(HMODULE m) {
     InitializeCriticalSection(&g_regCs);
     RegLoad();
+    LoadForcedDisplay();
 
     Hook(m, "KERNEL32.dll", "CreateFileW", (void*)hCreateFileW, (void**)&oCreateFileW, true);
     Hook(m, "KERNEL32.dll", "CreateFileA", (void*)hCreateFileA, (void**)&oCreateFileA, true);
@@ -611,6 +938,27 @@ void InstallStateHooks(HMODULE m) {
     Hook(m, "KERNEL32.dll", "CopyFileW", (void*)hCopyFileW, (void**)&oCopyFileW, false);
     Hook(m, "KERNEL32.dll", "FindFirstFileW", (void*)hFindFirstFileW, (void**)&oFindFirstFileW, false);
     Hook(m, "KERNEL32.dll", "FindFirstFileA", (void*)hFindFirstFileA, (void**)&oFindFirstFileA, false);
+    // VFS hooks (v0.3.0): virtual handles = real disk handles to the repack exe, served from its
+    // raw vanilla stream; only active when SLENDERMOD_VFS_EXE is set (repack route).
+    Hook(m, "KERNEL32.dll", "FindNextFileW", (void*)hFindNextFileW, (void**)&oFindNextFileW, false);
+    Hook(m, "KERNEL32.dll", "FindNextFileA", (void*)hFindNextFileA, (void**)&oFindNextFileA, false);
+    Hook(m, "KERNEL32.dll", "FindClose", (void*)hFindClose, (void**)&oFindClose, false);
+    Hook(m, "KERNEL32.dll", "GetFileAttributesA", (void*)hGetFileAttributesA, (void**)&oGetFileAttributesA, false);
+    Hook(m, "KERNEL32.dll", "GetFileAttributesExW", (void*)hGetFileAttributesExW, (void**)&oGetFileAttributesExW, false);
+    Hook(m, "KERNEL32.dll", "GetFileAttributesExA", (void*)hGetFileAttributesExA, (void**)&oGetFileAttributesExA, false);
+    Hook(m, "KERNEL32.dll", "CreateDirectoryA", (void*)hCreateDirectoryA, (void**)&oCreateDirectoryA, false);
+    Hook(m, "KERNEL32.dll", "ReadFile", (void*)hReadFile, (void**)&oReadFile, true);
+    Hook(m, "KERNEL32.dll", "SetFilePointer", (void*)hSetFilePointer, (void**)&oSetFilePointer, false);
+    Hook(m, "KERNEL32.dll", "SetFilePointerEx", (void*)hSetFilePointerEx, (void**)&oSetFilePointerEx, false);
+    Hook(m, "KERNEL32.dll", "GetFileSize", (void*)hGetFileSize, (void**)&oGetFileSize, false);
+    Hook(m, "KERNEL32.dll", "GetFileSizeEx", (void*)hGetFileSizeEx, (void**)&oGetFileSizeEx, false);
+    Hook(m, "KERNEL32.dll", "GetFileInformationByHandle", (void*)hGetFileInformationByHandle, (void**)&oGetFileInformationByHandle, false);
+    Hook(m, "KERNEL32.dll", "CloseHandle", (void*)hCloseHandle, (void**)&oCloseHandle, true);
+    Hook(m, "KERNEL32.dll", "CreateFileMappingW", (void*)hCreateFileMappingW, (void**)&oCreateFileMappingW, false);
+    Hook(m, "KERNEL32.dll", "CreateFileMappingA", (void*)hCreateFileMappingA, (void**)&oCreateFileMappingA, false);
+    Hook(m, "KERNEL32.dll", "MapViewOfFile", (void*)hMapViewOfFile, (void**)&oMapViewOfFile, false);
+    Hook(m, "KERNEL32.dll", "MapViewOfFileEx", (void*)hMapViewOfFileEx, (void**)&oMapViewOfFileEx, false);
+    Hook(m, "KERNEL32.dll", "UnmapViewOfFile", (void*)hUnmapViewOfFile, (void**)&oUnmapViewOfFile, false);
     Hook(m, "KERNEL32.dll", "LoadLibraryA", (void*)hLoadLibraryA, (void**)&oLoadLibraryA, true);
     Hook(m, "KERNEL32.dll", "LoadLibraryW", (void*)hLoadLibraryW, (void**)&oLoadLibraryW, true);
     Hook(m, "KERNEL32.dll", "GetProcAddress", (void*)hGetProcAddress, (void**)&oGetProcAddress, true);
@@ -631,6 +979,10 @@ void InstallStateHooks(HMODULE m) {
     Hook(m, "USER32.dll", "DialogBoxParamA", (void*)hDialogBoxParamA, (void**)&oDialogBoxParamA, false);
     Hook(m, "USER32.dll", "CreateDialogParamW", (void*)hCreateDialogParamW, (void**)&oCreateDialogParamW, false);
     Hook(m, "USER32.dll", "CreateDialogParamA", (void*)hCreateDialogParamA, (void**)&oCreateDialogParamA, false);
+
+    // SHLWAPI: PathFileExistsW / PathIsDirectoryW (Unity's asset existence checks, see above)
+    Hook(m, "SHLWAPI.dll", "PathFileExistsW", (void*)hPathFileExistsW, (void**)&oPathFileExistsW, false);
+    Hook(m, "SHLWAPI.dll", "PathIsDirectoryW", (void*)hPathIsDirectoryW, (void**)&oPathIsDirectoryW, false);
     if (g_mute) {
         Hook(m, "WINMM.dll", "waveOutOpen", (void*)hWaveOutOpen, (void**)&oWaveOutOpen, false);
         Hook(m, "WINMM.dll", "waveInOpen", (void*)hWaveInOpen, (void**)&oWaveInOpen, false);

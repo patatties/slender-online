@@ -16,9 +16,9 @@ DEFS=(-DMOD_VERSION="\"$LABEL\"" -DUNICODE -D_UNICODE)
 echo "Building Slender mod $LABEL -> $OUT"
 S="$ROOTW/src"
 "$CXX" -O2 -g -std=c++17 -shared -static -Wall -Wno-unused-function "${DEFS[@]}" \
-  "$S/hook/dllmain.cpp" "$S/hook/d3d9.cpp" "$S/hook/state_hooks.cpp" \
+  "$S/hook/dllmain.cpp" "$S/hook/d3d9.cpp" "$S/hook/state_hooks.cpp" "$S/hook/vfs.cpp" \
   "$S/hook/iat.cpp" "$S/common/log.cpp" \
-  -o "$OUTW/slender_mod.dll" -luser32 -lgdi32 -ladvapi32 -lshell32 -lole32 -luuid -lwinmm
+  -o "$OUTW/slender_mod.dll" -luser32 -lgdi32 -ladvapi32 -lshell32 -lole32 -luuid -lwinmm -lbcrypt
 
 # version resource (FileVersion/ProductVersion = VERSION) + PerMonitorV2 manifest
 VERC="$(echo "$VERSION" | awk -F. '{printf "%d,%d,%d,0", $1, $2, $3}')"

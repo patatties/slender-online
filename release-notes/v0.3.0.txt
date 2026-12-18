@@ -1,0 +1,44 @@
+Slender Online mod v0.3.0 — VFS-laag + repack-ondersteuning
+=========================================================
+
+Deze release is de eerste die ook de single-exe repack (Slender.exe, apart lokaal gebouwd)
+van de VFS en de stub-updater voorziet. De losse mod-route (TwoFly: vanilla + launcher) blijft
+ongewijzigd werken.
+
+Nieuw in de mod
+---------------
+- VFS-hooks in slender_mod.dll: de repack-exe bevat de vanilla-bestanden ruw (ongechunkt) met
+  een index/trailer; alleen de loader-subset (game-exe, Mono\, Managed\, mainData, Resources,
+  config; ±23 MB) wordt bij start naar %TEMP%\Slender-online uitgepakt. sharedassets0.assets
+  (100,7 MB) wordt nooit uitgepakt maar rechtstreeks uit de exe gelezen via CreateFile*/
+  ReadFile/SetFilePointer/GetFileSize/CreateFileMapping/MapViewOfFile/FindFirstFile/
+  GetFileAttributes (+ SHLWAPI PathFileExistsW/PathIsDirectoryW, dat Unity voor asset-checks
+  gebruikt). Zonder --vfs-exe werkt de mod precies zoals voorheen.
+- Launcher: nieuwe sessie-optie `--vfs-exe <pad>`; wacht na injectie tot de DLL een
+  readiness-event zet (VFS actief) en breekt met een duidelijke melding af als dat niet lukt.
+- Schermresolutie: de ScreenManager-waarden (breedte, hoogte, fullscreen) die Unity bij start
+  uit PlayerPrefs leest, worden door de launcher-keuze beantwoord. Zo krijgt het spel op een
+  verse state-map altijd de gekozen resolutie/modus als uitgangspunt (voorheen kon de eerste
+  start op ongebruikte geheugenwaarden voor de UI-indeling uitkomen).
+- State blijft volledig in Documenten\My Games\Slender\; vanilla onaangetast.
+
+Repack (lokaal, patatties/slender-online releases)
+--------------------------------------------------
+- `Slender.exe` = stub (onze code, GUI) + mod-deel + ruwe vanilla-stroom + index + trailer;
+  origineel Slender-icoon (multi-resolutie uit de vanilla-exe) en FileVersion/ProductVersion 0.3.0.
+- De stub controleert bij elke start de eigen delen (trailer-seal, mod-deel, vanilla-stroom,
+  index) en meldt een beschadigde/ontbrekende exe duidelijk (exitcode 12).
+- Self-update: releases/latest van patatties/slender-online; nieuwere release -> checksums.txt,
+  slender-mod-<ver>.zip (SHA-256 tegen checksums.txt) en, als de release die heeft,
+  slender-repack-stub-<ver>.exe. De exe wordt in-place herschreven (stub + mod-deel; de
+  vanilla-stroom en index blijven byte-identiek), herstart met de originele argumenten en
+  --after-update. Kan de exe niet worden herschreven (read-only map), dan wordt de geverifieerde
+  mod gecachet in My Games\Slender\cache\mod\<ver>\ en van daar geladen (gelogd). Offline/404:
+  gewoon starten.
+
+Release-assets
+--------------
+- slender-mod-0.3.0.zip            mod-pakket (launcher\, README.md)
+- slender-launcher-0.3.0.exe       losse launcher voor de mod-route / self-update
+- slender-repack-stub-0.3.0.exe    stub-deel voor de repack self-update (onze eigen code)
+- twofly.json, checksums.txt (SHA-256 van elk asset)

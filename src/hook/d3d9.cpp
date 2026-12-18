@@ -624,6 +624,9 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D9* d3d, UINT adapter, D3
         adapter, (int)type, focus, flags, pp ? pp->Windowed : -1, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0,
         pp ? (int)pp->BackBufferFormat : 0, pp ? (int)pp->SwapEffect : 0, pp ? (int)pp->FullScreen_RefreshRateInHz : 0,
         pp ? (int)pp->MultiSampleType : 0);
+    if (pp) Log("CreateDevice pp: count=%u msq=%u depth=%d fmtdepth=%d flags=%X interval=%u devwnd=%p",
+                pp->BackBufferCount, pp->MultiSampleQuality, pp->EnableAutoDepthStencil, (int)pp->AutoDepthStencilFormat,
+                pp->Flags, pp->PresentationInterval, pp->hDeviceWindow);
     if (pp) ApplyPresentSettings(pp, pp->hDeviceWindow ? pp->hDeviceWindow : focus);
     if (!oCreateDevice) {
         Log("CreateDevice: original function pointer missing");

@@ -2,11 +2,12 @@
 # Publiceert NIETS (geen tag, geen GitHub-release): dat doet de release-sub-agent.
 #   powershell -ExecutionPolicy Bypass -File tools\release.ps1 [-Out <map>] [-SkipBuild]
 #
-# Assets die de updater in de launcher verwacht (zie src/launcher/update.cpp):
-#   slender-mod-<ver>.zip        mod-pakket (launcher/slender_launcher.exe, launcher/slender_mod.dll, ...)
-#   slender-launcher-<ver>.exe   losse launcher-exe voor in-place self-update
-#   checksums.txt                sha256 van elk asset (ook twofly.json en de zip)
-#   twofly.json                  manifest van deze versie
+# Assets die de updaters verwachten (zie src/launcher/update.cpp en ..\repack\src\stub.cpp):
+#   slender-mod-<ver>.zip            mod-pakket (launcher/slender_launcher.exe, launcher/slender_mod.dll, ...)
+#   slender-launcher-<ver>.exe       losse launcher-exe voor in-place self-update (mod-route)
+#   slender-repack-stub-<ver>.exe    stub-deel voor de repack self-update (onze eigen code; uit ..\work\repack-build)
+#   checksums.txt                    sha256 van elk asset (ook twofly.json en de zip)
+#   twofly.json                      manifest van deze versie
 param([string]$Out, [switch]$SkipBuild)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -47,8 +48,18 @@ Copy-Item "$build\slender_launcher.exe" "$stage\slender-launcher-$version.exe"
 Copy-Item "$root\twofly.json" "$stage\twofly.json"
 Copy-Item "$root\release-notes\v$version.txt" "$stage\release-notes-v$version.txt"
 
-# checksums.txt in sha256sum-formaat, over elk asset (ook twofly.json en zichzelf niet)
-$assets = @("slender-mod-$version.zip", "slender-launcher-$version.exe", "twofly.json")
+# repack-stub-asset (onze eigen code; gebouwd in ..\repack\build.sh, nooit in deze repo)
+$assets = @("slender-mod-$version.zip", "slender-launcher-$version.exe")
+$stub = "$work\repack-build\slender_stub.exe"
+if (Test-Path $stub) {
+    Copy-Item $stub "$stage\slender-repack-stub-$version.exe"
+    $assets += "slender-repack-stub-$version.exe"
+} else {
+    Write-Warning "repack stub ontbreekt ($stub); slender-repack-stub-$version.exe wordt NIET meegenomen"
+}
+$assets += "twofly.json"
+
+# checksums.txt in sha256sum-formaat, over elk asset (ook twofly.json)
 $lines = $assets | ForEach-Object {
     "{0} *{1}" -f (Get-FileHash "$stage\$_" -Algorithm SHA256).Hash.ToLower(), $_
 }

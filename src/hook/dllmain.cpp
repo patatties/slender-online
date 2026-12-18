@@ -1,10 +1,28 @@
 // Slender Online injected mod DLL entry (own code).
 #include "hook.h"
+#include "vfs.h"
 #include "../common/log.h"
 #include <shlobj.h>
 #include <string>
 
 volatile LONG g_active = 0;
+static bool g_vfsFailed = false;
+static HANDLE g_readyEvent = nullptr;
+
+// Named event so the launcher can verify the hook (and VFS, when requested) is actually serving
+// before the game runs.
+static void MakeReadyEvent() {
+    wchar_t name[96];
+    swprintf(name, 96, L"Local\\SlenderHookReady_%lu", (unsigned long)GetCurrentProcessId());
+    g_readyEvent = CreateEventW(nullptr, TRUE, FALSE, name);
+    bool serving = true;
+    wchar_t vfsExe[MAX_PATH * 2] = {0};
+    if (GetEnvironmentVariableW(L"SLENDERMOD_VFS_EXE", vfsExe, MAX_PATH * 2) > 0 && vfsExe[0])
+        serving = slvfs::VfsActive();
+    if (g_vfsFailed) serving = false;
+    if (g_readyEvent && serving) SetEvent(g_readyEvent);
+    Log("hook ready event %s (serving=%d vfs=%d)", WideToUtf8(name).c_str(), serving ? 1 : 0, slvfs::VfsActive() ? 1 : 0);
+}
 
 static bool EnsureDirs(const std::wstring& base) {
     const wchar_t* subs[] = {L"", L"\\config", L"\\saves", L"\\logs", L"\\cache"};
@@ -104,7 +122,22 @@ static void Init() {
     Log("exeDir=%s stateDir=%s log=%s", WideToUtf8(g_gameDir[0] ? g_gameDir : L"?").c_str(), WideToUtf8(g_stateDir).c_str(), WideToUtf8(logPath).c_str());
     AddVectoredExceptionHandler(1, CrashVeh);
     D3dInit();
+    // Repack route: serve the vanilla files that are not in the loader subset straight from the
+    // repack exe (SLENDERMOD_VFS_EXE set by the launcher from --vfs-exe).
+    {
+        wchar_t vfsExe[MAX_PATH * 2] = {0};
+        if (GetEnvironmentVariableW(L"SLENDERMOD_VFS_EXE", vfsExe, MAX_PATH * 2) > 0 && vfsExe[0]) {
+            Log("vfs: repack exe %s", WideToUtf8(vfsExe).c_str());
+            if (slvfs::VfsInit(g_gameDir, vfsExe)) {
+                Log("vfs: active, game files served directly from the repack exe (loader dir %s)", WideToUtf8(g_gameDir).c_str());
+            } else {
+                Log("vfs: INIT FAILED, normal filesystem used");
+                g_vfsFailed = true;
+            }
+        }
+    }
     InstallStateHooks(GetModuleHandleW(nullptr));
+    MakeReadyEvent();
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {

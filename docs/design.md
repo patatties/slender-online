@@ -1,4 +1,4 @@
-# Slender Online — ontwerp (v0.2.0)
+# Slender Online — ontwerp (v0.3.0)
 
 Mod voor **Slender: The Eight Pages** (Unity 3.5.5f3 Standalone Player, Mono, 32-bit, D3D9).
 De mod is een losse laag bovenop de vanilla-installatie: de vanilla-bestanden worden nooit
@@ -147,7 +147,7 @@ ligt op alle resoluties op dezelfde pixelmaat (niet uitgerekt); fps 59,5 (refres
 vanilla sha256-identiek; self-update (fake GitHub) toegepast/geweigerd/offline getest; Quit met
 exitcode 0.
 
-## 5. Open punten / volgende fase (repack + VFS)
+## 5. Open punten / volgende fase (stand v0.2.0; in v0.3.0 opgelost — zie §6)
 
 - **Repack**: één `Slender.exe` (123,8 MB vanilla past ruim onder 2 GiB) met stub + mod-blob +
   ruwe vanilla-stream + index/trailer. Alleen de loader-subset (exe, `Mono\mono.dll`, `Mono\etc`,
@@ -164,3 +164,39 @@ exitcode 0.
   Unity 3.5 gebruikt een verticale FOV (Hor+), maar een level is nog niet op 3440x1440 gespeeld.
 - **Legacy D3D9 op een gewone desktop**: de Ex-fallback is op deze machine altijd actief; op een
   machine met werkende legacy-D3D9 is de fallback-code hetzelfde pad maar minder vaak belast.
+
+
+## 6. v0.3.0 — VFS-laag en repack-route
+
+### Container (`Slender.exe`, lokaal gebouwd in `..\repack\`, nooit op GitHub)
+
+```
+[ stub PE (GUI, onze code) ][ mod blob ][ vanilla raw stream ][ vanilla index ][ Trailer ]
+```
+
+- **Trailer** (304 bytes, magic `SLNDRPK`, SHA-256-seal over alle velden): `overlaySize`, mod-offset/grootte/SHA-256, vanilla-stroom-offset/grootte/SHA-256, index-offset/grootte/SHA-256, `buildId`, aantal bestanden, ruwe vanilla-bytes, `repackVersion`, `modVersion`. `stubSize = fileSize - overlaySize`.
+- **Index** (`SLNDIDX`): per vanilla-bestand pad (UTF-16), grootte, SHA-256, offset in de vanilla-stroom, stored (= grootte, ruw). **Mod blob** (`SLNDMOD`): dezelfde index + ruwe data voor `launcher\slender_launcher.exe`, `launcher\slender_mod.dll`, `launcher\twofly.json`, `README.md`.
+- Waarom één exe: 123,8 MB vanilla is ruim onder 2 GiB → geen `.bin`-delen. De vanilla-stroom staat er ongechunkt in zodat de VFS direct `ReadFile`/mapping op absolute offsets kan doen (geen decompressie).
+
+### Stub (`repack\src\stub.cpp`, GUI-subsysteem, geen console)
+
+1. Zelfcontrole bij elke start: trailer-seal, mod-deel-SHA-256, vanilla-stroom-SHA-256, index-SHA-256 (samen ±0,1 s; fout → duidelijke melding in `logs\repack.log`, exitcode 12, geen spel).
+2. Self-update (AGENTS 6.1): `GET {api}/repos/patatties/slender-online/releases/latest` (3 s timeout). Nieuwere tag dan `repackVersion` → `checksums.txt` + `slender-mod-<ver>.zip` + optioneel `slender-repack-stub-<ver>.exe`; elke download tegen `checksums.txt` (ontbrekende regel of mismatch = weigeren, exe blijft byte-identiek). Mod-zip wordt met `%SystemRoot%\System32\tar.exe` uitgepakt, in het geheugen tot mod-blob gemaakt en samen met de nieuwe stub + de bestaande vanilla-stroom + index tot een nieuwe exe geschreven (`Slender.exe.new` → `.old`/rename, `.old` bij volgende start weg), daarna herstart met alle oorspronkelijke argumenten + `--after-update`. De vanilla-stroom en index worden byte-identiek gekopieerd (nooit aangeraakt). Kan de stub zijn eigen map niet schrijven (read-only/Program Files), dan wordt de geverifieerde mod in `My Games\Slender\cache\mod\<ver>\` gezet en van daar geladen (gelogd). Offline/404: gewoon starten.
+3. Mod-deel → `cache\mod\` (marker `cache\state\mod.txt` met versie + SHA), tenzij de cache-fallback al een nieuwere mod heeft.
+4. **Loader-subset** (`IsLoaderFile`): `Slender - The Eight Pages.exe`, `_Data\Mono\*`, `_Data\Managed\*`, `_Data\mainData`, `_Data\Resources\unity default resources`, `_Data\PlayerConnectionConfigFile`, `_Data\ScreenSelector.bmp` — 26 bestanden, 23,0 MB, ±0,1 s — naar `%TEMP%\Slender-online` (lange padnaam via `GetLongPathNameW`). Een oudere `cache\game` wordt opgeruimd.
+5. Start `cache\mod\launcher\slender_launcher.exe --game <temp>\Slender - The Eight Pages.exe --dll <mod>\slender_mod.dll --vfs-exe <eigen pad> --state <state> --no-update [argumenten]` in een job object, wacht, geeft de exitcode door en verwijdert `%TEMP%\Slender-online` (ook na een crash: bij de volgende start). `--extract-only`, `--verify`, `--repack-info`, `--update-only`, `--state`, `--no-update`, `--test`, `--no-wait` zijn stub-opties; de rest gaat naar de launcher. De stub heeft geen eigen venster (geen cmd, geen voortgangsvenster).
+
+### VFS in `slender_mod.dll` (`src/hook/vfs.cpp`, alleen actief met `SLENDERMOD_VFS_EXE`)
+
+- Init in `DllMain` (proces nog suspended): trailer + index uit de exe lezen, mod-deel/stroom/index-hashes verifiëren, kaarten opbouwen; daarna zet de DLL het named event `Local\SlenderHookReady_<pid>` (de launcher wacht daarop en breekt af met exitcode 7 als de VFS niet actief is).
+- Hooks in de main-module-IAT (KERNEL32 + SHLWAPI): `CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`, `GetFileSize(Ex)`, `GetFileInformationByHandle`, `CloseHandle`, `CreateFileMappingA/W`, `MapViewOfFile(Ex)`, `UnmapViewOfFile`, `GetFileAttributes(A/W/ExA/ExW)`, `FindFirstFile(A/W)`, `FindNextFile(A/W)`, `FindClose`, `CreateDirectoryA/W`, plus `SHLWAPI!PathFileExistsW`/`PathIsDirectoryW` (Unity controleert daar de aanwezigheid van `sharedassets0.assets`; zonder deze twee hooks crasht de engine op een verse start). `mono.dll`'s eigen IAT is niet nodig: `Mono\` en `Managed\` staan fysiek in de loader-subset.
+- Virtuele handles zijn echte disk-handles naar de repack-exe (geen Event/synthetische waarden); reads/seek/size/mapping/find lopen via de tabellen in de DLL; `MapViewOfFile` kopieert het gevraagde bereik naar `VirtualAlloc`-geheugen (de engine gebruikt in de praktijk `ReadFile`). Kleine sequentiële reads gaan via een 64 KB read-ahead cache. Writes binnen de game-map worden (zoals in de losse mod) naar `My Games\Slender\{logs,cache}` omgeleid.
+- `--test`/`--vfs-exe`-logging: `mod.log` toont `vfs active: root ..., 28 files in index, vanilla stream ...`, `vfs open ... sharedassets0.assets` (100.734.228 bytes), `vfs: integrity OK`.
+
+### Schermresolutie op een verse state (bugfix in v0.3.0)
+
+Unity leest bij start `Screenmanager Resolution Width/Height` en `Screenmanager Is Fullscreen mode` uit PlayerPrefs; met de overgeslagen "Slender Configuration"-dialoog waren die op een verse state-map ongebruikte geheugenwaarden (kon tot een verkeerde UI-indeling leiden: het menu werd op een gigantische "resolutie" getekend). De fake-registry in `state_hooks.cpp` beantwoordt die drie waarden nu met de launcher-keuze (`SLENDERMOD_RES`/`SLENDERMOD_MODE`), zodat het spel altijd met de gekozen resolutie begint; de device-parameters worden zoals voorheen in D3D9-hooks overschreven.
+
+### Getest gedrag (v0.3.0)
+
+Zie `..\work\notes\v0.3.0.md` en `..\work\notes\evidence\v0.3.0\`: repack vanaf een andere map op 1280x720/1920x1080/3440x1440 (hoofdmenu + `SLENDER MOD V0.3.0`), `%TEMP%\Slender-online` weg na afsluiten, vanilla sha256-identiek, beschadigde exe geweigerd, self-update (fake GitHub: mod+stub, mod-only, verkeerde hash, ontbrekende checksum, offline, echte API), read-only fallback, nette quit exitcode 0, losse mod-route regressie.

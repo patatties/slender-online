@@ -107,6 +107,7 @@ static int CompareCore(const int a[3], const int b[3]) {
 struct Args {
     std::wstring game, dll, logPath, shotsDir, shotAt, updateApi;
     std::wstring state;
+    std::wstring vfsExe;    // repack route: serve vanilla files from this exe (--vfs-exe)
     int runSeconds = 0;
     int mode = -1;          // 0 windowed, 1 borderless, 2 fullscreen
     bool resGiven = false; int resW = 0, resH = 0;
@@ -154,6 +155,7 @@ static bool ParseArgs(int argc, wchar_t** argv, Args& a) {
         else if (s == L"--after-update") a.afterUpdate = true;
         else if (s == L"--defer-update") a.deferUpdate = true;
         else if (s == L"--update-api") a.updateApi = next();
+        else if (s == L"--vfs-exe") a.vfsExe = next();
         else if (s == L"--ui-shot") a.uiShot = next();
         else if (s == L"--ui-screen") a.uiScreen = next();
         else if (s == L"--ui-park") a.uiPark = true;
@@ -828,6 +830,14 @@ static int RunGame(const Args& a, const Settings& s, const std::wstring& gameExe
     if (!a.shotsDir.empty()) { MakeDirs(a.shotsDir); SetEnv(L"SLENDERMOD_SHOT_DIR", a.shotsDir); }
     else SetEnv(L"SLENDERMOD_SHOT_DIR", L"");
     SetEnv(L"SLENDERMOD_SHOT_AT", a.shotAt);
+    if (!a.vfsExe.empty()) {
+        wchar_t full[MAX_PATH * 2];
+        DWORD n = GetFullPathNameW(a.vfsExe.c_str(), MAX_PATH * 2, full, nullptr);
+        SetEnv(L"SLENDERMOD_VFS_EXE", n > 0 && n < MAX_PATH * 2 ? std::wstring(full) : a.vfsExe);
+        Log("vfs exe: %s", WideToUtf8(a.vfsExe).c_str());
+    } else {
+        SetEnvironmentVariableW(L"SLENDERMOD_VFS_EXE", nullptr);
+    }
 
     std::wstring cmd = Quote(gameExe);
     int m = test ? 0 : s.mode;
@@ -855,11 +865,39 @@ static int RunGame(const Args& a, const Settings& s, const std::wstring& gameExe
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof jeli);
         AssignProcessToJobObject(job, pi.hProcess);
     }
+    bool injected = false;
     if (injectMod) {
-        bool injected = Inject(pi.hProcess, dll);
+        injected = Inject(pi.hProcess, dll);
         Log("injection %s", injected ? "OK" : "FAILED");
     } else {
         Log("injection skipped");
+    }
+    // Repack route: gate on the injected hook actually serving (VFS open and active) before the
+    // game runs; otherwise the engine dies with a cryptic missing-asset error.
+    if (injected && !a.vfsExe.empty()) {
+        wchar_t evName[96];
+        swprintf(evName, 96, L"Local\\SlenderHookReady_%lu", (unsigned long)pi.dwProcessId);
+        HANDLE ev = nullptr;
+        bool ready = false;
+        for (int i = 0; i < 60 && !ready; ++i) { // up to 3 s
+            ev = OpenEventW(SYNCHRONIZE, FALSE, evName);
+            if (ev) { ready = WaitForSingleObject(ev, 50) == WAIT_OBJECT_0; if (ready) break; CloseHandle(ev); ev = nullptr; }
+            else Sleep(50);
+        }
+        if (ev) CloseHandle(ev);
+        Log("hook ready event %ls -> %s", evName, ready ? "signalled" : "TIMEOUT");
+        if (!ready) {
+            TerminateProcess(pi.hProcess, 7);
+            WaitForSingleObject(pi.hProcess, 3000);
+            CloseHandle(pi.hProcess);
+            if (job) CloseHandle(job);
+            Log("VFS hook did not initialise: game terminated (see mod.log in %s)", WideToUtf8(g_stateDir).c_str());
+            if (!test && !a.noUi)
+                MessageBoxW(nullptr, L"The game mod (VFS) could not be initialised.\n\nCheck the log in Documents\\My Games\\Slender\\logs\\mod.log.",
+                            L"Slender: The Eight Pages", MB_ICONERROR | MB_OK);
+            LogShutdown();
+            return 7;
+        }
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
