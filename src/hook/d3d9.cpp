@@ -2,14 +2,19 @@
 // - learns d3d9.dll/Direct3DCreate9 from the game's own LoadLibrary/GetProcAddress calls
 // - falls back to Direct3D9Ex when legacy CreateDevice fails (hidden test desktop / D3DERR_NOTAVAILABLE)
 // - maps D3DPOOL_MANAGED to dynamic default pool on the Ex fallback
+// - v0.2.0: chosen resolution/window mode (windowed / borderless / fullscreen), virtual ultrawide
+//   modes in the adapter mode lists, QPC frame pacer (monitor refresh or fixed fps, off), DPI
 // - version overlay in the corner, test-mode screenshots, present heartbeat, window parking
 #include "hook.h"
 #include "../common/log.h"
 #include <d3d9.h>
+#include <mmsystem.h>
 #include <vector>
 #include <string>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <algorithm>
 
 #ifndef MOD_VERSION
 #define MOD_VERSION "0.0.0-dev"
@@ -40,6 +45,31 @@ static unsigned g_statFrames = 0;
 static int g_bbW = 0, g_bbH = 0;
 static bool g_parked = false;
 
+// --------------------------------------------------------- launch settings ----
+// mode: 0 = windowed, 1 = borderless, 2 = fullscreen
+static int g_mode = 0;
+static int g_resW = 1280, g_resH = 720;
+static bool g_hasRes = false;
+// fps cap: -1 = monitor refresh, 0 = off, > 0 = fixed fps
+static int g_fpsCap = -1;
+static int g_activeCapFps = 0; // resolved cap for the current 500 ms window (0 = no cap)
+static DWORD g_lastMonitorPoll = 0;
+
+static void ParseResString(const wchar_t* s, int* w, int* h) {
+    if (!s) return;
+    int a = 0, b = 0;
+    if (swscanf(s, L"%dx%d", &a, &b) == 2 && a >= 320 && b >= 200 && a <= 16384 && b <= 16384) {
+        *w = a; *h = b; g_hasRes = true;
+    }
+}
+static void ParseFpsString(const wchar_t* s) {
+    if (!s || !s[0]) return;
+    if (_wcsicmp(s, L"off") == 0 || _wcsicmp(s, L"0") == 0) { g_fpsCap = 0; return; }
+    if (_wcsicmp(s, L"refresh") == 0 || _wcsicmp(s, L"auto") == 0) { g_fpsCap = -1; return; }
+    int v = _wtoi(s);
+    if (v >= 15 && v <= 1000) g_fpsCap = v;
+}
+
 static void PatchVtbl(void** vtbl, int idx, void* hook, void** orig) {
     if (vtbl[idx] == hook) return;
     DWORD old = 0;
@@ -53,20 +83,28 @@ static void PatchVtbl(void** vtbl, int idx, void* hook, void** orig) {
 
 // ------------------------------------------------------------ overlay ------
 // Self-drawn 5x7 bitmap text via DrawPrimitiveUP (no d3dx9_36 dependency). Draws the mod version
-// small in the bottom-right corner of every presented frame.
+// small in the bottom-right corner of every presented frame (the menu lives top-left).
 struct Glyph { char c; unsigned char rows[7]; };
 static const Glyph kGlyphs[] = {
-    {'S', {0x1E,0x01,0x02,0x0C,0x10,0x11,0x0E}},
-    {'L', {0x01,0x01,0x01,0x01,0x01,0x01,0x1F}},
-    {'E', {0x1F,0x01,0x01,0x1E,0x01,0x01,0x1F}},
-    {'N', {0x11,0x13,0x15,0x19,0x11,0x11,0x11}},
-    {'D', {0x0F,0x11,0x11,0x11,0x11,0x11,0x0F}},
-    {'R', {0x0F,0x11,0x11,0x0F,0x05,0x09,0x11}},
+    {'S', {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}},
+    {'L', {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}},
+    {'E', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}},
+    {'N', {0x11,0x19,0x15,0x15,0x13,0x11,0x11}},
+    {'D', {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E}},
+    {'R', {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}},
     {'O', {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}},
     {'M', {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}},
     {'V', {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}},
     {'0', {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}},
     {'1', {0x04,0x0C,0x04,0x04,0x04,0x04,0x1F}},
+    {'2', {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}},
+    {'3', {0x1F,0x02,0x04,0x02,0x01,0x01,0x0E}},
+    {'4', {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}},
+    {'5', {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}},
+    {'6', {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}},
+    {'7', {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}},
+    {'8', {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}},
+    {'9', {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}},
     {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
     {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
     {' ', {0,0,0,0,0,0,0}},
@@ -86,7 +124,9 @@ static void DrawBitmapText(IDirect3DDevice9* dev, const char* text, int x, int y
                     float x0 = (float)(x + c * scale), y0 = (float)(y + r * scale);
                     float x1 = x0 + scale, y1 = y0 + scale;
                     verts.push_back({x0, y0, 0, 1, col}); verts.push_back({x1, y0, 0, 1, col});
-                    verts.push_back({x1, y1, 0, 1, col}); verts.push_back({x0, y1, 0, 1, col});
+                    verts.push_back({x1, y1, 0, 1, col});
+                    verts.push_back({x0, y0, 0, 1, col}); verts.push_back({x1, y1, 0, 1, col});
+                    verts.push_back({x0, y1, 0, 1, col});
                 }
         x += 6 * scale;
     }
@@ -140,9 +180,10 @@ static void DrawOverlay(IDirect3DDevice9* dev) {
     if (SUCCEEDED(hb)) {
         char txt[64];
         snprintf(txt, sizeof txt, "SLENDER MOD V%s", MOD_VERSION);
-        int scale = g_bbH >= 900 ? 3 : 2;
+        int scale = g_bbH >= 1400 ? 4 : (g_bbH >= 900 ? 3 : 2);
         int tw = (int)strlen(txt) * 6 * scale;
-        DrawBitmapText(dev, txt, g_bbW - tw - 12, g_bbH - 7 * scale - 10, scale, D3DCOLOR_ARGB(200, 255, 255, 255));
+        int margin = g_bbH >= 1400 ? 28 : 16;
+        DrawBitmapText(dev, txt, g_bbW - tw - margin, g_bbH - 7 * scale - margin, scale, D3DCOLOR_ARGB(200, 255, 255, 255));
         dev->EndScene();
     }
     if (!g_overlayLogged) { g_overlayLogged = true; Log("overlay: BeginScene=%08X bb=%p oldRT=%p", (unsigned)hb, (void*)bb, (void*)oldRT); }
@@ -267,6 +308,7 @@ static DWORD ExUsage(DWORD usage) {
 }
 static HRESULT STDMETHODCALLTYPE hCreateTexture(IDirect3DDevice9* d, UINT w, UINT h, UINT lv, DWORD usage, D3DFORMAT fmt,
                                                 D3DPOOL pool, IDirect3DTexture9** out, HANDLE* sh) {
+    if (!HookActive()) return oCreateTexture(d, w, h, lv, usage, fmt, pool, out, sh);
     if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
     HRESULT hr = oCreateTexture(d, w, h, lv, usage, fmt, pool, out, sh);
     if (FAILED(hr) && g_exFallback) Log("ExTex FAIL %08X %ux%u lv=%u usage=%X fmt=%d pool=%d", (unsigned)hr, w, h, lv, usage, (int)fmt, (int)pool);
@@ -274,6 +316,7 @@ static HRESULT STDMETHODCALLTYPE hCreateTexture(IDirect3DDevice9* d, UINT w, UIN
 }
 static HRESULT STDMETHODCALLTYPE hCreateVolTex(IDirect3DDevice9* d, UINT w, UINT h, UINT dp, UINT lv, DWORD usage,
                                                D3DFORMAT fmt, D3DPOOL pool, IDirect3DVolumeTexture9** out, HANDLE* sh) {
+    if (!HookActive()) return oCreateVolTex(d, w, h, dp, lv, usage, fmt, pool, out, sh);
     if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
     HRESULT hr = oCreateVolTex(d, w, h, dp, lv, usage, fmt, pool, out, sh);
     if (FAILED(hr) && g_exFallback) Log("ExVolTex FAIL %08X", (unsigned)hr);
@@ -281,6 +324,7 @@ static HRESULT STDMETHODCALLTYPE hCreateVolTex(IDirect3DDevice9* d, UINT w, UINT
 }
 static HRESULT STDMETHODCALLTYPE hCreateCubeTex(IDirect3DDevice9* d, UINT edge, UINT lv, DWORD usage, D3DFORMAT fmt,
                                                 D3DPOOL pool, IDirect3DCubeTexture9** out, HANDLE* sh) {
+    if (!HookActive()) return oCreateCubeTex(d, edge, lv, usage, fmt, pool, out, sh);
     if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
     HRESULT hr = oCreateCubeTex(d, edge, lv, usage, fmt, pool, out, sh);
     if (FAILED(hr) && g_exFallback) Log("ExCube FAIL %08X", (unsigned)hr);
@@ -288,6 +332,7 @@ static HRESULT STDMETHODCALLTYPE hCreateCubeTex(IDirect3DDevice9* d, UINT edge, 
 }
 static HRESULT STDMETHODCALLTYPE hCreateVB(IDirect3DDevice9* d, UINT len, DWORD usage, DWORD fvf, D3DPOOL pool,
                                            IDirect3DVertexBuffer9** out, HANDLE* sh) {
+    if (!HookActive()) return oCreateVB(d, len, usage, fvf, pool, out, sh);
     if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
     HRESULT hr = oCreateVB(d, len, usage, fvf, pool, out, sh);
     if (FAILED(hr) && g_exFallback) Log("ExVB FAIL %08X len=%u usage=%X fvf=%X pool=%d", (unsigned)hr, len, usage, fvf, (int)pool);
@@ -295,6 +340,7 @@ static HRESULT STDMETHODCALLTYPE hCreateVB(IDirect3DDevice9* d, UINT len, DWORD 
 }
 static HRESULT STDMETHODCALLTYPE hCreateIB(IDirect3DDevice9* d, UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
                                            IDirect3DIndexBuffer9** out, HANDLE* sh) {
+    if (!HookActive()) return oCreateIB(d, len, usage, fmt, pool, out, sh);
     if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
     HRESULT hr = oCreateIB(d, len, usage, fmt, pool, out, sh);
     if (FAILED(hr) && g_exFallback) Log("ExIB FAIL %08X len=%u usage=%X fmt=%d pool=%d", (unsigned)hr, len, usage, (int)fmt, (int)pool);
@@ -311,20 +357,134 @@ static void HookExPoolEmulation(void** vt) {
     Log("D3D9Ex fallback: managed pool mapped to dynamic default (textures/VB/IB)");
 }
 
+// ------------------------------------------------------------ window mode ---
+static void MonitorInfoFor(HWND wnd, RECT* rc, wchar_t* dev, int devLen) {
+    HMONITOR mon = MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof mi;
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        *rc = mi.rcMonitor;
+        if (dev && devLen > 0) wcsncpy(dev, mi.szDevice, devLen - 1), dev[devLen - 1] = 0;
+        return;
+    }
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, rc, 0);
+    if (dev && devLen > 0) dev[0] = 0;
+}
+static int MonitorRefreshHz(HWND wnd) {
+    RECT rc;
+    wchar_t dev[64] = L"";
+    MonitorInfoFor(wnd, &rc, dev, 64);
+    DEVMODEW dm{};
+    dm.dmSize = sizeof dm;
+    if (dev[0] && EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30)
+        return (int)dm.dmDisplayFrequency;
+    dm = DEVMODEW{};
+    dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30)
+        return (int)dm.dmDisplayFrequency;
+    return 60;
+}
+
+// Applies the launcher's display choice (windowed / borderless / fullscreen) to the Unity window.
+static void ApplyWindowMode(HWND wnd) {
+    if (!wnd) return;
+    RECT mon; wchar_t dev[64] = L"";
+    MonitorInfoFor(wnd, &mon, dev, 64);
+    LONG_PTR ex = GetWindowLongPtrW(wnd, GWL_EXSTYLE);
+    if (g_park) {
+        if (!g_parked) {
+            g_parked = true;
+            SetWindowLongPtrW(wnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+            if (g_hasRes) {
+                LONG_PTR st = GetWindowLongPtrW(wnd, GWL_STYLE);
+                RECT r{0, 0, g_resW, g_resH};
+                AdjustWindowRectEx(&r, (DWORD)st, FALSE, (DWORD)ex);
+                SetWindowPos(wnd, nullptr, -32000, -32000, r.right - r.left, r.bottom - r.top,
+                             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOACTIVATE);
+            } else {
+                SetWindowPos(wnd, nullptr, -32000, -32000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW);
+            }
+            Log("window parked offscreen (hwnd=%p) mode=%d res=%dx%d", wnd, g_mode, g_bbW);
+        }
+        return;
+    }
+    int monW = mon.right - mon.left, monH = mon.bottom - mon.top;
+    if (g_mode == 1) { // borderless: borderless window covering the monitor (no exclusive mode)
+        SetWindowLongPtrW(wnd, GWL_STYLE, (GetWindowLongPtrW(wnd, GWL_STYLE) & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
+        SetWindowPos(wnd, HWND_TOP, mon.left, mon.top, monW, monH, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        Log("window: borderless %dx%d on monitor %dx%d", monW, monH, monW, monH);
+    } else if (g_mode == 2) { // fullscreen: D3D exclusive; popup window at monitor resolution
+        SetWindowLongPtrW(wnd, GWL_STYLE, (GetWindowLongPtrW(wnd, GWL_STYLE) & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
+        SetWindowPos(wnd, HWND_TOP, mon.left, mon.top, g_resW, g_resH, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        Log("window: fullscreen %dx%d", g_resW, g_resH);
+    } else { // windowed: client area = chosen resolution, centred on the monitor
+        LONG_PTR st = (GetWindowLongPtrW(wnd, GWL_STYLE) & ~WS_POPUP) | WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        SetWindowLongPtrW(wnd, GWL_STYLE, st);
+        RECT r{0, 0, g_resW, g_resH};
+        AdjustWindowRectEx(&r, (DWORD)st, FALSE, (DWORD)ex);
+        int w = r.right - r.left, h = r.bottom - r.top;
+        int x = mon.left + (monW - w) / 2, y = mon.top + (monH - h) / 2;
+        SetWindowPos(wnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        Log("window: windowed %dx%d client (outer %dx%d) at %d,%d", g_resW, g_resH, w, h, x, y);
+    }
+}
+
+// ----------------------------------------------------------- frame pacer ----
+static LARGE_INTEGER g_nextDeadline;
+static bool g_hasDeadline = false;
+
+static int ResolveCapFps(HWND wnd) {
+    if (g_fpsCap > 0) return g_fpsCap;
+    if (g_fpsCap == 0) return 0;
+    DWORD now = GetTickCount();
+    if (!g_lastMonitorPoll || now - g_lastMonitorPoll >= 500) {
+        g_lastMonitorPoll = now ? now : 1;
+        int hz = MonitorRefreshHz(wnd);
+        if (hz != g_activeCapFps && g_fpsCap == -1) Log("pacer: monitor refresh %d Hz", hz);
+        g_activeCapFps = hz;
+    }
+    return g_activeCapFps;
+}
+// Hybrid Sleep+spin to the next QPC deadline (period = 1/cap). Stable and cheap on CPU.
+static void PaceFrame(HWND wnd) {
+    int cap = ResolveCapFps(wnd);
+    if (cap <= 0) { g_hasDeadline = false; return; }
+    const double freq = double(g_qpf.QuadPart);
+    const double period = 1.0 / double(cap);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!g_hasDeadline) {
+        g_nextDeadline = now;
+        g_hasDeadline = true;
+    }
+    if (now.QuadPart < g_nextDeadline.QuadPart) {
+        double remaining = double(g_nextDeadline.QuadPart - now.QuadPart) / freq;
+        if (remaining > 0.002) {
+            DWORD ms = (DWORD)((remaining - 0.0012) * 1000.0);
+            if (ms > 0) Sleep(ms);
+        }
+        do { QueryPerformanceCounter(&now); } while (now.QuadPart < g_nextDeadline.QuadPart);
+    }
+    g_nextDeadline.QuadPart += (LONGLONG)(period * freq + 0.5);
+    // Fell far behind (alt-tab, screenshot, stall): resync instead of bursting frames.
+    LARGE_INTEGER check;
+    QueryPerformanceCounter(&check);
+    if (check.QuadPart - g_nextDeadline.QuadPart > (LONGLONG)(2.0 * period * freq)) {
+        g_nextDeadline = check;
+    }
+}
+
 // ------------------------------------------------------------- Present -----
 static void ParkWindow() {
-    if (!g_park || g_parked || !g_wnd) return;
-    g_parked = true;
-    LONG_PTR ex = GetWindowLongPtrW(g_wnd, GWL_EXSTYLE);
-    SetWindowLongPtrW(g_wnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
-    SetWindowPos(g_wnd, nullptr, -32000, -32000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW);
-    Log("window parked offscreen (hwnd=%p)", g_wnd);
+    if (!g_park || !g_wnd) return;
+    ApplyWindowMode(g_wnd);
 }
 
 typedef HRESULT (STDMETHODCALLTYPE* PresentEx_t)(IDirect3DDevice9Ex*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
 static PresentEx_t oPresentEx = nullptr;
 
 static void PresentCore(IDirect3DDevice9* dev, HWND wnd) {
+    if (!HookActive()) return;
     if (g_presentCalls == 0) {
         QueryPerformanceCounter(&g_firstPresent);
         QueryPerformanceCounter(&g_lastStat);
@@ -332,7 +492,9 @@ static void PresentCore(IDirect3DDevice9* dev, HWND wnd) {
         Log("first Present (hwnd=%p)", wnd ? wnd : g_wnd);
     }
     ++g_presentCalls;
+    PaceFrame(wnd ? wnd : g_wnd);
     ++g_statFrames;
+    if (!g_wnd && wnd) g_wnd = wnd;
     ParkWindow();
     DrawOverlay(dev);
     if (g_shotNext < g_shotTimes.size()) MaybeScreenshot(dev);
@@ -340,13 +502,14 @@ static void PresentCore(IDirect3DDevice9* dev, HWND wnd) {
     QueryPerformanceCounter(&now);
     double el = double(now.QuadPart - g_lastStat.QuadPart) / double(g_qpf.QuadPart);
     if (el >= 5.0) {
-        Log("present: %u total, %.1f fps over %.1fs, backbuffer %dx%d", g_presentCalls,
-            g_statFrames / el, el, g_bbW, g_bbH);
+        Log("present: %u total, %.1f fps over %.1fs, backbuffer %dx%d, mode=%d, cap=%d",
+            g_presentCalls, g_statFrames / el, el, g_bbW, g_bbH, g_mode, ResolveCapFps(wnd ? wnd : g_wnd));
         g_statFrames = 0;
         g_lastStat = now;
     }
 }
 static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
+    if (!HookActive()) return oPresent(dev, src, dst, wnd, dirty);
     PresentCore(dev, wnd);
     HRESULT hr = oPresent(dev, src, dst, wnd, dirty);
     // Hidden/inactive test desktop: D3D9 reports S_PRESENT_OCCLUDED (0x08760878). Report success so
@@ -355,21 +518,57 @@ static HRESULT STDMETHODCALLTYPE hPresent(IDirect3DDevice9* dev, const RECT* src
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE hPresentEx(IDirect3DDevice9Ex* dev, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty, DWORD flags) {
+    if (!HookActive()) return oPresentEx(dev, src, dst, wnd, dirty, flags);
     PresentCore(dev, wnd);
     return oPresentEx(dev, src, dst, wnd, dirty, flags);
 }
 static HRESULT STDMETHODCALLTYPE hSCPresent(IDirect3DSwapChain9* sc, const RECT* src, const RECT* dst, HWND wnd,
                                             const RGNDATA* dirty, DWORD flags) {
+    if (!HookActive()) return oSCPresent(sc, src, dst, wnd, dirty, flags);
     ++g_presentCalls;
     HRESULT hr = oSCPresent(sc, src, dst, wnd, dirty, flags);
     if (hr == 0x08760878) hr = S_OK;
     return hr;
 }
+
+static void ApplyPresentSettings(D3DPRESENT_PARAMETERS* pp, HWND wnd) {
+    if (!pp) return;
+    int w = g_resW, h = g_resH;
+    int mode = g_mode;
+    if (g_test_mode) mode = 0;
+    if (mode == 1) { // borderless: backbuffer = monitor size, window is a borderless cover
+        RECT mon; wchar_t dev[64] = L"";
+        MonitorInfoFor(wnd, &mon, dev, 64);
+        w = mon.right - mon.left;
+        h = mon.bottom - mon.top;
+        pp->Windowed = TRUE;
+    } else if (mode == 2) { // fullscreen
+        pp->Windowed = FALSE;
+    } else {
+        pp->Windowed = TRUE;
+    }
+    pp->BackBufferWidth = (UINT)w;
+    pp->BackBufferHeight = (UINT)h;
+    pp->FullScreen_RefreshRateInHz = 0;
+    // The pacer owns frame pacing: Present must not block on the driver's vsync.
+    if (g_fpsCap != 0) pp->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    Log("display: requested mode=%d %dx%d (test=%d) -> Windowed=%d bb=%ux%u interval=%u",
+        mode, g_resW, g_resH, g_test_mode ? 1 : 0, pp->Windowed, pp->BackBufferWidth, pp->BackBufferHeight,
+        (unsigned)pp->PresentationInterval);
+}
+
 static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
+    if (!HookActive()) return oReset(dev, pp);
     Log("Reset %ux%u windowed=%d fmt=%d", pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0,
         pp ? pp->Windowed : 0, pp ? (int)pp->BackBufferFormat : 0);
+    if (pp) ApplyPresentSettings(pp, g_wnd);
     HRESULT hr = oReset(dev, pp);
-    if (SUCCEEDED(hr) && pp) { g_bbW = pp->BackBufferWidth; g_bbH = pp->BackBufferHeight; }
+    if (SUCCEEDED(hr) && pp) {
+        g_bbW = pp->BackBufferWidth;
+        g_bbH = pp->BackBufferHeight;
+        g_hasDeadline = false;
+        ApplyWindowMode(g_wnd);
+    }
     Log("Reset -> %08X", (unsigned)hr);
     return hr;
 }
@@ -380,7 +579,7 @@ static void HookDevice(IDirect3DDevice9* dev, HWND wnd) {
     PatchVtbl(vt, 16, (void*)hReset, (void**)&oReset);
     PatchVtbl(vt, 17, (void*)hPresent, (void**)&oPresent);
     HookExPoolEmulation(vt);
-    ParkWindow();
+    ApplyWindowMode(g_wnd);
     IDirect3DSwapChain9* sc = nullptr;
     if (SUCCEEDED(dev->GetSwapChain(0, &sc)) && sc) {
         void** svt = *reinterpret_cast<void***>(sc);
@@ -394,14 +593,16 @@ static void HookDevice(IDirect3DDevice9* dev, HWND wnd) {
 
 static DWORD WINAPI ExReapplyThread(LPVOID) {
     // On the D3D9Ex fallback the runtime restores device vtable entries shortly after
-    // CreateDevice (observed in R6V2 ~70 ms after Reset); keep ours in front.
-    for (;;) {
-        if (g_dev) {
+    // CreateDevice (observed in R6V2 ~70 ms after Reset); keep ours in front for the first
+    // seconds only. A thread that lives until process exit would read a released device
+    // during shutdown (0xC0000005 in the middle of teardown).
+    DWORD start = GetTickCount();
+    while (HookActive() && GetTickCount() - start < 2500) {
+        if (g_dev && HookActive()) {
             void** vt = *reinterpret_cast<void***>(g_dev);
             typedef Present_t T;
             T curPresent = reinterpret_cast<T>(vt[17]);
             if (curPresent != hPresent && curPresent != nullptr) {
-                // chain: keep the runtime's new function as the one we call
                 oPresent = reinterpret_cast<Present_t>(vt[17]);
                 PatchVtbl(vt, 17, (void*)hPresent, nullptr);
             }
@@ -418,24 +619,24 @@ static DWORD WINAPI ExReapplyThread(LPVOID) {
 
 static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
                                                D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
+    if (!HookActive()) return oCreateDevice(d3d, adapter, type, focus, flags, pp, out);
     Log("CreateDevice adapter=%u type=%d focus=%p flags=%X windowed=%d bb=%ux%u fmt=%d swap=%d fs=%d ms=%d",
         adapter, (int)type, focus, flags, pp ? pp->Windowed : -1, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0,
         pp ? (int)pp->BackBufferFormat : 0, pp ? (int)pp->SwapEffect : 0, pp ? (int)pp->FullScreen_RefreshRateInHz : 0,
         pp ? (int)pp->MultiSampleType : 0);
-    if (pp && g_test_mode) {
-        // test mode: never fullscreen, always 1280x720 (the skipped config dialog left defaults 640x480 fs)
-        pp->Windowed = TRUE;
-        pp->BackBufferWidth = 1280;
-        pp->BackBufferHeight = 720;
-        pp->FullScreen_RefreshRateInHz = 0;
-        Log("CreateDevice(test): forced windowed 1280x720");
-    }
+    if (pp) ApplyPresentSettings(pp, pp->hDeviceWindow ? pp->hDeviceWindow : focus);
     if (!oCreateDevice) {
         Log("CreateDevice: original function pointer missing");
         return D3DERR_INVALIDCALL;
     }
     HRESULT hr = oCreateDevice(d3d, adapter, type, focus, flags, pp, out);
     Log("CreateDevice(%s) -> %08X", type == D3DDEVTYPE_HAL ? "HAL" : type == D3DDEVTYPE_REF ? "REF" : "other", (unsigned)hr);
+    if (FAILED(hr) && pp && !pp->Windowed && !g_test_mode) {
+        Log("fullscreen CreateDevice failed; retrying windowed");
+        pp->Windowed = TRUE;
+        hr = oCreateDevice(d3d, adapter, type, focus, flags, pp, out);
+        Log("CreateDevice(%s, windowed retry) -> %08X", type == D3DDEVTYPE_HAL ? "HAL" : "other", (unsigned)hr);
+    }
     if (FAILED(hr) && g_ex) {
         if (!g_exFallback) Log("legacy CreateDevice failed; retrying through Direct3D9Ex fallback");
         IDirect3DDevice9* dev = nullptr;
@@ -444,16 +645,16 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D9* d3d, UINT adapter, D3
         if (SUCCEEDED(hr) && dev) {
             g_exFallback = true;
             if (out) *out = dev;
-            HookDevice(dev, pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus);
             if (pp) { g_bbW = pp->BackBufferWidth; g_bbH = pp->BackBufferHeight; }
+            HookDevice(dev, pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus);
             static bool started = false;
             if (!started) { started = true; HANDLE t = CreateThread(nullptr, 0, ExReapplyThread, nullptr, 0, nullptr); if (t) CloseHandle(t); }
             return hr;
         }
     }
     if (SUCCEEDED(hr) && out && *out) {
-        HookDevice(*out, pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus);
         if (pp) { g_bbW = pp->BackBufferWidth; g_bbH = pp->BackBufferHeight; }
+        HookDevice(*out, pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus);
     }
     return hr;
 }
@@ -479,9 +680,6 @@ static IDirect3D9* CreateWithEx(UINT sdk, bool force) {
 
 // NOTE: legacy IDirect3D9 and IDirect3D9Ex share one vtable, so retries call the saved
 // original function pointer with the Ex object (never g_ex->method, which would re-enter our hook).
-// Capability queries on the hidden/inactive test desktop: legacy CreateDevice and
-// CheckDeviceType fail with D3DERR_NOTAVAILABLE while Direct3D9Ex succeeds. Every capability
-// hook retries on the D3D9Ex object and flips g_exFallback when that is what answered.
 static bool ExRetry(const char* what, HRESULT legacy, HRESULT ex) {
     Log("%s: legacy %08X, D3D9Ex %08X", what, (unsigned)legacy, (unsigned)ex);
     if (SUCCEEDED(ex)) { g_exFallback = true; return true; }
@@ -491,6 +689,7 @@ static bool ExRetry(const char* what, HRESULT legacy, HRESULT ex) {
 typedef HRESULT (STDMETHODCALLTYPE* GetAdapterDisplayMode_t)(IDirect3D9*, UINT, D3DDISPLAYMODE*);
 static GetAdapterDisplayMode_t oGetAdapterDisplayMode = nullptr;
 static HRESULT STDMETHODCALLTYPE hGetAdapterDisplayMode(IDirect3D9* d, UINT adapter, D3DDISPLAYMODE* m) {
+    if (!HookActive()) return oGetAdapterDisplayMode(d, adapter, m);
     if (!oGetAdapterDisplayMode) return D3DERR_INVALIDCALL;
     HRESULT hr = oGetAdapterDisplayMode(d, adapter, m);
     if (FAILED(hr) && g_ex) {
@@ -504,9 +703,9 @@ static HRESULT STDMETHODCALLTYPE hGetAdapterDisplayMode(IDirect3D9* d, UINT adap
 typedef HRESULT (STDMETHODCALLTYPE* CheckDeviceType_t)(IDirect3D9*, UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, BOOL);
 static CheckDeviceType_t oCheckDeviceType = nullptr;
 static HRESULT STDMETHODCALLTYPE hCheckDeviceType(IDirect3D9* d, UINT a, D3DDEVTYPE t, D3DFORMAT df, D3DFORMAT bf, BOOL win) {
+    if (!HookActive()) return oCheckDeviceType(d, a, t, df, bf, win);
     if (!oCheckDeviceType) return D3DERR_INVALIDCALL;
     HRESULT hr = oCheckDeviceType(d, a, t, df, bf, win);
-    if (d == nullptr) Log("CheckDeviceType null self");
     if (FAILED(hr) && g_ex) {
         HRESULT ex = oCheckDeviceType(g_ex, a, t, df, bf, win);
         if (ExRetry("CheckDeviceType", hr, ex)) return ex;
@@ -517,6 +716,7 @@ static HRESULT STDMETHODCALLTYPE hCheckDeviceType(IDirect3D9* d, UINT a, D3DDEVT
 typedef HRESULT (STDMETHODCALLTYPE* CheckDeviceFormat_t)(IDirect3D9*, UINT, D3DDEVTYPE, D3DFORMAT, DWORD, D3DRESOURCETYPE, D3DFORMAT);
 static CheckDeviceFormat_t oCheckDeviceFormat = nullptr;
 static HRESULT STDMETHODCALLTYPE hCheckDeviceFormat(IDirect3D9* d, UINT a, D3DDEVTYPE t, D3DFORMAT af, DWORD usage, D3DRESOURCETYPE rt, D3DFORMAT cf) {
+    if (!HookActive()) return oCheckDeviceFormat(d, a, t, af, usage, rt, cf);
     if (!oCheckDeviceFormat) return D3DERR_INVALIDCALL;
     HRESULT hr = oCheckDeviceFormat(d, a, t, af, usage, rt, cf);
     if (FAILED(hr) && g_ex) {
@@ -529,6 +729,7 @@ static HRESULT STDMETHODCALLTYPE hCheckDeviceFormat(IDirect3D9* d, UINT a, D3DDE
 typedef HRESULT (STDMETHODCALLTYPE* CheckDeviceMultiSampleType_t)(IDirect3D9*, UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE, DWORD*);
 static CheckDeviceMultiSampleType_t oCheckDeviceMultiSampleType = nullptr;
 static HRESULT STDMETHODCALLTYPE hCheckDeviceMultiSampleType(IDirect3D9* d, UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL win, D3DMULTISAMPLE_TYPE ms, DWORD* q) {
+    if (!HookActive()) return oCheckDeviceMultiSampleType(d, a, t, sf, win, ms, q);
     if (!oCheckDeviceMultiSampleType) return D3DERR_INVALIDCALL;
     HRESULT hr = oCheckDeviceMultiSampleType(d, a, t, sf, win, ms, q);
     if (FAILED(hr) && g_ex) {
@@ -541,6 +742,7 @@ static HRESULT STDMETHODCALLTYPE hCheckDeviceMultiSampleType(IDirect3D9* d, UINT
 typedef HRESULT (STDMETHODCALLTYPE* CheckDepthStencilMatch_t)(IDirect3D9*, UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, D3DFORMAT);
 static CheckDepthStencilMatch_t oCheckDepthStencilMatch = nullptr;
 static HRESULT STDMETHODCALLTYPE hCheckDepthStencilMatch(IDirect3D9* d, UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rt, D3DFORMAT ds) {
+    if (!HookActive()) return oCheckDepthStencilMatch(d, a, t, af, rt, ds);
     if (!oCheckDepthStencilMatch) return D3DERR_INVALIDCALL;
     HRESULT hr = oCheckDepthStencilMatch(d, a, t, af, rt, ds);
     if (FAILED(hr) && g_ex) {
@@ -553,6 +755,7 @@ static HRESULT STDMETHODCALLTYPE hCheckDepthStencilMatch(IDirect3D9* d, UINT a, 
 typedef HRESULT (STDMETHODCALLTYPE* GetDeviceCaps_t)(IDirect3D9*, UINT, D3DDEVTYPE, D3DCAPS9*);
 static GetDeviceCaps_t oGetDeviceCaps = nullptr;
 static HRESULT STDMETHODCALLTYPE hGetDeviceCaps(IDirect3D9* d, UINT a, D3DDEVTYPE t, D3DCAPS9* caps) {
+    if (!HookActive()) return oGetDeviceCaps(d, a, t, caps);
     if (!oGetDeviceCaps) return D3DERR_INVALIDCALL;
     HRESULT hr = oGetDeviceCaps(d, a, t, caps);
     if (FAILED(hr) && g_ex) {
@@ -567,6 +770,7 @@ static HRESULT STDMETHODCALLTYPE hGetDeviceCaps(IDirect3D9* d, UINT a, D3DDEVTYP
 typedef HRESULT (STDMETHODCALLTYPE* QueryInterface_t)(IDirect3D9*, REFIID, void**);
 static QueryInterface_t oQueryInterface = nullptr;
 static HRESULT STDMETHODCALLTYPE hQueryInterface(IDirect3D9* self, REFIID riid, void** ppv) {
+    if (!HookActive()) return oQueryInterface(self, riid, ppv);
     if (!oQueryInterface) return E_NOINTERFACE;
     HRESULT hr = oQueryInterface(self, riid, ppv);
     if (ppv && *ppv) {
@@ -579,33 +783,121 @@ static HRESULT STDMETHODCALLTYPE hQueryInterface(IDirect3D9* self, REFIID riid, 
     return hr;
 }
 
+// ------------------------------------------------- virtual ultrawide modes ---
+// The monitor of a test machine does not list 21:9/4K modes; the launcher offers them as virtual
+// modes and the adapter mode lists report them too, so the engine can pick them as well.
+struct VMode { int w, h; };
+static const VMode kVirtualModes[] = {
+    {1280, 720}, {1600, 900}, {1920, 1080}, {1920, 1200},
+    {2560, 1080}, {2560, 1440}, {3440, 1440}, {3840, 1600}, {3840, 2160},
+};
+
+typedef UINT (STDMETHODCALLTYPE* GetAdapterModeCount_t)(IDirect3D9*, UINT, D3DFORMAT);
+static GetAdapterModeCount_t oGetAdapterModeCount = nullptr;
+typedef HRESULT (STDMETHODCALLTYPE* EnumAdapterModes_t)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
+static EnumAdapterModes_t oEnumAdapterModes = nullptr;
+
+static bool RealHasModeLegacy(IDirect3D9* d, UINT a, D3DFORMAT fmt, int w, int h) {
+    if (!oGetAdapterModeCount) return false;
+    UINT n = oGetAdapterModeCount(d, a, fmt);
+    for (UINT i = 0; i < n; ++i) {
+        D3DDISPLAYMODE m{};
+        if (SUCCEEDED(oEnumAdapterModes(d, a, fmt, i, &m)) && (int)m.Width == w && (int)m.Height == h) return true;
+    }
+    return false;
+}
+static UINT STDMETHODCALLTYPE hGetAdapterModeCount(IDirect3D9* d, UINT a, D3DFORMAT fmt) {
+    if (!HookActive()) return oGetAdapterModeCount(d, a, fmt);
+    if (!oGetAdapterModeCount) return 0;
+    UINT real = oGetAdapterModeCount(d, a, fmt);
+    UINT extra = 0;
+    for (auto& v : kVirtualModes)
+        if (!RealHasModeLegacy(d, a, fmt, v.w, v.h)) ++extra;
+    return real + extra;
+}
+static HRESULT STDMETHODCALLTYPE hEnumAdapterModes(IDirect3D9* d, UINT a, D3DFORMAT fmt, UINT idx, D3DDISPLAYMODE* out) {
+    if (!HookActive()) return oEnumAdapterModes(d, a, fmt, idx, out);
+    if (!oEnumAdapterModes || !oGetAdapterModeCount) return D3DERR_INVALIDCALL;
+    UINT real = oGetAdapterModeCount(d, a, fmt);
+    if (idx < real) return oEnumAdapterModes(d, a, fmt, idx, out);
+    UINT k = idx - real;
+    for (auto& v : kVirtualModes) {
+        if (RealHasModeLegacy(d, a, fmt, v.w, v.h)) continue;
+        if (k == 0) {
+            if (!out) return D3DERR_INVALIDCALL;
+            out->Width = (UINT)v.w; out->Height = (UINT)v.h;
+            out->RefreshRate = 60; out->Format = fmt;
+            return D3D_OK;
+        }
+        --k;
+    }
+    return D3DERR_INVALIDCALL;
+}
+
 // IDirect3D9Ex-only methods (slots 17..21 in this header): retry through g_ex too.
 typedef UINT (STDMETHODCALLTYPE* GetAdapterModeCountEx_t)(IDirect3D9Ex*, UINT, const D3DDISPLAYMODEFILTER*);
 static GetAdapterModeCountEx_t oGetAdapterModeCountEx = nullptr;
+typedef HRESULT (STDMETHODCALLTYPE* EnumAdapterModesEx_t)(IDirect3D9Ex*, UINT, const D3DDISPLAYMODEFILTER*, UINT, D3DDISPLAYMODEEX*);
+static EnumAdapterModesEx_t oEnumAdapterModesEx = nullptr;
+static bool RealHasModeEx(IDirect3D9Ex* d, UINT a, const D3DDISPLAYMODEFILTER* f, int w, int h) {
+    if (!oEnumAdapterModesEx || !oGetAdapterModeCountEx) return false;
+    UINT n = oGetAdapterModeCountEx(d, a, f);
+    for (UINT i = 0; i < n; ++i) {
+        D3DDISPLAYMODEEX m{};
+        m.Size = sizeof m;
+        if (SUCCEEDED(oEnumAdapterModesEx(d, a, f, i, &m)) && (int)m.Width == w && (int)m.Height == h) return true;
+    }
+    return false;
+}
+static UINT RealExCount(IDirect3D9Ex* d, UINT a, const D3DDISPLAYMODEFILTER* f) {
+    if (!oGetAdapterModeCountEx) return 0;
+    return oGetAdapterModeCountEx(d, a, f);
+}
 static UINT STDMETHODCALLTYPE hGetAdapterModeCountEx(IDirect3D9Ex* d, UINT a, const D3DDISPLAYMODEFILTER* f) {
+    if (!HookActive()) return oGetAdapterModeCountEx(d, a, f);
     if (!oGetAdapterModeCountEx) return 0;
     UINT n = oGetAdapterModeCountEx(d, a, f);
     if (n == 0 && g_ex) {
         UINT ex = oGetAdapterModeCountEx(g_ex, a, f);
         Log("GetAdapterModeCountEx: legacy 0, D3D9Ex %u", ex);
-        if (ex) { g_exFallback = true; return ex; }
+        if (ex) { g_exFallback = true; d = g_ex; n = ex; }
     }
-    return n;
+    UINT extra = 0;
+    for (auto& v : kVirtualModes)
+        if (!RealHasModeEx(d, a, f, v.w, v.h)) ++extra;
+    return n + extra;
 }
-typedef HRESULT (STDMETHODCALLTYPE* EnumAdapterModesEx_t)(IDirect3D9Ex*, UINT, const D3DDISPLAYMODEFILTER*, UINT, D3DDISPLAYMODEEX*);
-static EnumAdapterModesEx_t oEnumAdapterModesEx = nullptr;
 static HRESULT STDMETHODCALLTYPE hEnumAdapterModesEx(IDirect3D9Ex* d, UINT a, const D3DDISPLAYMODEFILTER* f, UINT i, D3DDISPLAYMODEEX* m) {
+    if (!HookActive()) return oEnumAdapterModesEx(d, a, f, i, m);
     if (!oEnumAdapterModesEx) return D3DERR_INVALIDCALL;
     HRESULT hr = oEnumAdapterModesEx(d, a, f, i, m);
     if (FAILED(hr) && g_ex) {
         HRESULT ex = oEnumAdapterModesEx(g_ex, a, f, i, m);
-        if (ExRetry("EnumAdapterModesEx", hr, ex)) return ex;
+        if (ExRetry("EnumAdapterModesEx", hr, ex)) { d = g_ex; hr = ex; }
     }
-    return hr;
+    if (SUCCEEDED(hr)) return hr;
+    UINT real = RealExCount(d, a, f);
+    if (i < real) return hr;
+    UINT k = i - real;
+    D3DFORMAT fmt = (f && f->Format) ? f->Format : D3DFMT_X8R8G8B8;
+    for (auto& v : kVirtualModes) {
+        if (RealHasModeEx(d, a, f, v.w, v.h)) continue;
+        if (k == 0) {
+            if (!m) return D3DERR_INVALIDCALL;
+            m->Size = sizeof(*m);
+            m->Width = (UINT)v.w; m->Height = (UINT)v.h;
+            m->RefreshRate = 60; m->Format = fmt;
+            m->ScanLineOrdering = D3DSCANLINEORDERING_PROGRESSIVE;
+            return D3D_OK;
+        }
+        --k;
+    }
+    return D3DERR_INVALIDCALL;
 }
 typedef HRESULT (STDMETHODCALLTYPE* GetAdapterDisplayModeEx_t)(IDirect3D9Ex*, UINT, D3DDISPLAYMODEEX*, D3DDISPLAYROTATION*);
 static GetAdapterDisplayModeEx_t oGetAdapterDisplayModeEx = nullptr;
 static HRESULT STDMETHODCALLTYPE hGetAdapterDisplayModeEx(IDirect3D9Ex* d, UINT a, D3DDISPLAYMODEEX* m, D3DDISPLAYROTATION* r) {
+    if (!HookActive()) return oGetAdapterDisplayModeEx(d, a, m, r);
     if (!oGetAdapterDisplayModeEx) return D3DERR_INVALIDCALL;
     HRESULT hr = oGetAdapterDisplayModeEx(d, a, m, r);
     if (FAILED(hr) && g_ex) {
@@ -620,17 +912,23 @@ static CreateDeviceEx_t oCreateDeviceEx = nullptr;
 
 static HRESULT STDMETHODCALLTYPE hCreateDeviceEx(IDirect3D9Ex* d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
                                                   D3DPRESENT_PARAMETERS* pp, D3DDISPLAYMODEEX* mode, IDirect3DDevice9Ex** out) {
+    if (!HookActive()) return oCreateDeviceEx(d3d, adapter, type, focus, flags, pp, mode, out);
     Log("CreateDeviceEx adapter=%u type=%d focus=%p flags=%X windowed=%d bb=%ux%u fmt=%d swap=%d ms=%d",
         adapter, (int)type, focus, flags, pp ? pp->Windowed : -1, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0,
         pp ? (int)pp->BackBufferFormat : 0, pp ? (int)pp->SwapEffect : 0, pp ? (int)pp->MultiSampleType : 0);
     if (!oCreateDeviceEx) return D3DERR_INVALIDCALL;
+    if (pp) ApplyPresentSettings(pp, pp->hDeviceWindow ? pp->hDeviceWindow : focus);
+    if (mode) {
+        mode->Width = (UINT)g_resW; mode->Height = (UINT)g_resH;
+        mode->RefreshRate = 0;
+    }
     HRESULT hr = oCreateDeviceEx(d3d, adapter, type, focus, flags, pp, mode, out);
     Log("CreateDeviceEx(%s) -> %08X", type == D3DDEVTYPE_HAL ? "HAL" : type == D3DDEVTYPE_REF ? "REF" : "other", (unsigned)hr);
     if (SUCCEEDED(hr) && out && *out) {
         g_exFallback = true;
         IDirect3DDevice9* dev = *out;
-        HookDevice(dev, pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus);
         if (pp) { g_bbW = pp->BackBufferWidth; g_bbH = pp->BackBufferHeight; }
+        HookDevice(dev, pp && pp->hDeviceWindow ? pp->hDeviceWindow : focus);
     }
     return hr;
 }
@@ -656,6 +954,8 @@ static IDirect3D9* WINAPI hDirect3DCreate9(UINT sdk) {
     if (d3d) {
         void** vt = *reinterpret_cast<void***>(d3d);
         PatchVtbl(vt, 16, (void*)hCreateDevice, (void**)&oCreateDevice);
+        PatchVtbl(vt, 6, (void*)hGetAdapterModeCount, (void**)&oGetAdapterModeCount);
+        PatchVtbl(vt, 7, (void*)hEnumAdapterModes, (void**)&oEnumAdapterModes);
         PatchVtbl(vt, 8, (void*)hGetAdapterDisplayMode, (void**)&oGetAdapterDisplayMode);
         PatchVtbl(vt, 9, (void*)hCheckDeviceType, (void**)&oCheckDeviceType);
         PatchVtbl(vt, 10, (void*)hCheckDeviceFormat, (void**)&oCheckDeviceFormat);
@@ -667,7 +967,7 @@ static IDirect3D9* WINAPI hDirect3DCreate9(UINT sdk) {
         PatchVtbl(vt, 18, (void*)hEnumAdapterModesEx, (void**)&oEnumAdapterModesEx);
         PatchVtbl(vt, 19, (void*)hGetAdapterDisplayModeEx, (void**)&oGetAdapterDisplayModeEx);
         PatchVtbl(vt, 20, (void*)hCreateDeviceEx, (void**)&oCreateDeviceEx);
-        Log("Direct3D9 vtable hooked (CreateDevice/CreateDeviceEx + capability checks)");
+        Log("Direct3D9 vtable hooked (CreateDevice/CreateDeviceEx + capability checks + virtual modes)");
     }
     return d3d;
 }
@@ -700,5 +1000,18 @@ void D3dInit() {
     DWORD n = GetEnvironmentVariableW(L"SLENDERMOD_SHOT_DIR", buf, MAX_PATH);
     if (n > 0 && n < MAX_PATH) g_shotDir = buf;
     ParseShotTimes();
-    Log("d3d hooks armed (MOD_VERSION=%s, shots=%s)", MOD_VERSION, WideToUtf8(g_shotDir).c_str());
+
+    wchar_t res[64] = L"", mode[32] = L"", fps[32] = L"";
+    if (GetEnvironmentVariableW(L"SLENDERMOD_RES", res, 64) > 0) ParseResString(res, &g_resW, &g_resH);
+    if (GetEnvironmentVariableW(L"SLENDERMOD_MODE", mode, 32) > 0) {
+        if (_wcsicmp(mode, L"borderless") == 0) g_mode = 1;
+        else if (_wcsicmp(mode, L"fullscreen") == 0) g_mode = 2;
+        else g_mode = 0;
+    }
+    g_fpsCap = -1; // default: monitor refresh
+    if (GetEnvironmentVariableW(L"SLENDERMOD_FPS", fps, 32) > 0) ParseFpsString(fps);
+    timeBeginPeriod(1);
+    Log("d3d hooks armed (MOD_VERSION=%s, shots=%s) display mode=%d res=%s fps=%d test=%d park=%d",
+        MOD_VERSION, WideToUtf8(g_shotDir).c_str(), g_mode, WideToUtf8(res).c_str(), g_fpsCap,
+        g_test_mode ? 1 : 0, g_park ? 1 : 0);
 }

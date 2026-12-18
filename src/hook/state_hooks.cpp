@@ -22,6 +22,7 @@ wchar_t g_stateDir[MAX_PATH];
 bool g_park = false;
 bool g_mute = false;
 bool g_test_mode = false;
+bool g_noInput = false;
 
 // ---------------------------------------------------------------- helpers ----
 static bool StartsWithCI(const std::wstring& s, const std::wstring& p) {
@@ -109,6 +110,7 @@ static std::wstring MapWritePath(const wchar_t* path) {
 // ---------------------------------------------------------------- files ----
 static HANDLE WINAPI hCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                   DWORD disp, DWORD flags, HANDLE tmpl) {
+    if (!HookActive()) return oCreateFileW(name, access, share, sa, disp, flags, tmpl);
     std::wstring redirect;
     bool writeIntent = (access & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0 ||
                        disp == CREATE_ALWAYS || disp == CREATE_NEW || disp == OPEN_ALWAYS || disp == TRUNCATE_EXISTING;
@@ -126,6 +128,7 @@ static HANDLE WINAPI hCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSEC
 
 static HANDLE WINAPI hCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                   DWORD disp, DWORD flags, HANDLE tmpl) {
+    if (!HookActive()) return oCreateFileA(name, access, share, sa, disp, flags, tmpl);
     std::wstring w = Utf8ToWide(name);
     bool writeIntent = (access & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0 ||
                        disp == CREATE_ALWAYS || disp == CREATE_NEW || disp == OPEN_ALWAYS || disp == TRUNCATE_EXISTING;
@@ -140,6 +143,7 @@ static HANDLE WINAPI hCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECU
 }
 
 static BOOL WINAPI hCreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa) {
+    if (!HookActive()) return oCreateDirectoryW(name, sa);
     std::wstring redirect;
     if (g_gameDir[0] && name) {
         wchar_t full[MAX_PATH * 2];
@@ -158,11 +162,13 @@ static BOOL WINAPI hCreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa) {
 }
 
 static DWORD WINAPI hGetFileAttributesW(LPCWSTR name) {
+    if (!HookActive()) return oGetFileAttributesW(name);
     DWORD r = oGetFileAttributesW(name);
     Log("GetFileAttributesW %s -> %s(%08lX)", WideToUtf8(name ? name : L"(null)").c_str(), r == INVALID_FILE_ATTRIBUTES ? "missing" : "ok", r);
     return r;
 }
 static BOOL WINAPI hDeleteFileW(LPCWSTR name) {
+    if (!HookActive()) return oDeleteFileW(name);
     std::wstring redirect = MapWritePath(name);
     if (!redirect.empty()) {
         Log("DeleteFileW %s -> REDIRECT %s", WideToUtf8(name && wcslen(name) ? name : L"(null)").c_str(), WideToUtf8(redirect).c_str());
@@ -173,19 +179,23 @@ static BOOL WINAPI hDeleteFileW(LPCWSTR name) {
     return oDeleteFileW(name);
 }
 static BOOL WINAPI hMoveFileExW(LPCWSTR a, LPCWSTR b, DWORD flags) {
+    if (!HookActive()) return oMoveFileExW(a, b, flags);
     Log("MoveFileExW %s -> %s", WideToUtf8(a ? a : L"(null)").c_str(), WideToUtf8(b ? b : L"(null)").c_str());
     return oMoveFileExW(a, b, flags);
 }
 static BOOL WINAPI hCopyFileW(LPCWSTR a, LPCWSTR b, BOOL fail) {
+    if (!HookActive()) return oCopyFileW(a, b, fail);
     Log("CopyFileW %s -> %s", WideToUtf8(a ? a : L"(null)").c_str(), WideToUtf8(b ? b : L"(null)").c_str());
     return oCopyFileW(a, b, fail);
 }
 static HANDLE WINAPI hFindFirstFileW(LPCWSTR name, LPWIN32_FIND_DATAW fd) {
+    if (!HookActive()) return oFindFirstFileW(name, fd);
     HANDLE h = oFindFirstFileW(name, fd);
     Log("FindFirstFileW %s -> %p", WideToUtf8(name ? name : L"(null)").c_str(), h);
     return h;
 }
 static HANDLE WINAPI hFindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd) {
+    if (!HookActive()) return oFindFirstFileA(name, fd);
     HANDLE h = oFindFirstFileA(name, fd);
     Log("FindFirstFileA %s -> %p", name ? name : "(null)", h);
     return h;
@@ -193,12 +203,14 @@ static HANDLE WINAPI hFindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd) {
 
 // ------------------------------------------------------------- lib loading ----
 static HMODULE WINAPI hLoadLibraryA(LPCSTR name) {
+    if (!HookActive()) return oLoadLibraryA(name);
     HMODULE h = oLoadLibraryA(name);
     Log("LoadLibraryA %s -> %p", name ? name : "(null)", h);
     if (name) return D3dOnLoadLibrary(name, h);
     return h;
 }
 static HMODULE WINAPI hLoadLibraryW(LPCWSTR name) {
+    if (!HookActive()) return oLoadLibraryW(name);
     HMODULE h = oLoadLibraryW(name);
     Log("LoadLibraryW %s -> %p", WideToUtf8(name ? name : L"(null)").c_str(), h);
     if (name) {
@@ -212,6 +224,7 @@ static bool NameInteresting(const char* n) {
     return strstr(n, "Direct3D") || strstr(n, "CreateDXGI") || strstr(n, "XInput") || strstr(n, "d3d");
 }
 static FARPROC WINAPI hGetProcAddress(HMODULE mod, LPCSTR name) {
+    if (!HookActive()) return oGetProcAddress(mod, name);
     FARPROC p = oGetProcAddress(mod, name);
     if (NameInteresting(name)) Log("GetProcAddress %p %s -> %p", mod, name ? name : "(null)", (void*)p);
     return reinterpret_cast<FARPROC>(D3dOnGetProcAddress(mod, name ? name : "", reinterpret_cast<void*>(p)));
@@ -227,15 +240,18 @@ static DialogBoxParamW_t oDialogBoxParamW;
 static DialogBoxParamA_t oDialogBoxParamA;
 static CreateDialogParamW_t oCreateDialogParamW;
 static CreateDialogParamA_t oCreateDialogParamA;
+// Unity 3.5's "Slender Configuration" ScreenSelector dialog always blocks the start. In v0.2.0
+// the launcher owns resolution/mode/fps, so the dialog is skipped on every launch path
+// (production and test, also when TwoFly starts the launcher).
 static INT_PTR WINAPI hDialogBoxParamW(HINSTANCE h, LPCWSTR tpl, HWND owner, DLGPROC proc, LPARAM lp) {
-    Log("DialogBoxParamW tpl=%p owner=%p -> %s", (const void*)tpl, owner, g_test_mode ? "SKIPPED (IDOK)" : "shown");
-    if (g_test_mode) return IDOK;
-    return oDialogBoxParamW(h, tpl, owner, proc, lp);
+    if (!HookActive()) return oDialogBoxParamW(h, tpl, owner, proc, lp);
+    Log("DialogBoxParamW tpl=%p owner=%p -> SKIPPED (IDOK, launcher owns display settings)", (const void*)tpl, owner);
+    return IDOK;
 }
 static INT_PTR WINAPI hDialogBoxParamA(HINSTANCE h, LPCSTR tpl, HWND owner, DLGPROC proc, LPARAM lp) {
-    Log("DialogBoxParamA tpl=%p owner=%p -> SKIPPED (return IDOK)", (const void*)tpl, owner);
-    if (g_test_mode) return IDOK;
-    return oDialogBoxParamA(h, tpl, owner, proc, lp);
+    if (!HookActive()) return oDialogBoxParamA(h, tpl, owner, proc, lp);
+    Log("DialogBoxParamA tpl=%p owner=%p -> SKIPPED (IDOK, launcher owns display settings)", (const void*)tpl, owner);
+    return IDOK;
 }
 static HWND WINAPI hCreateDialogParamW(HINSTANCE h, LPCWSTR tpl, HWND owner, DLGPROC proc, LPARAM lp) {
     Log("CreateDialogParamW tpl=%p owner=%p", (const void*)tpl, owner);
@@ -399,6 +415,7 @@ static void DropFake(HKEY h) {
 }
 
 static LONG WINAPI hRegOpenKeyExW(HKEY parent, LPCWSTR sub, DWORD opts, REGSAM sam, PHKEY outKey) {
+    if (!HookActive()) return oRegOpenKeyExW(parent, sub, opts, sam, outKey);
     std::wstring full;
     if (RegPathW(parent, sub, full) && InOurReg(full)) {
         Log("RegOpenKeyExW %s -> FAKE (My Games config)", WideToUtf8(full).c_str());
@@ -411,6 +428,7 @@ static LONG WINAPI hRegOpenKeyExW(HKEY parent, LPCWSTR sub, DWORD opts, REGSAM s
 }
 static LONG WINAPI hRegCreateKeyExW(HKEY parent, LPCWSTR sub, DWORD reserved, LPWSTR cls, DWORD opts, REGSAM sam,
                                     LPSECURITY_ATTRIBUTES sa, PHKEY outKey, LPDWORD disp) {
+    if (!HookActive()) return oRegCreateKeyExW(parent, sub, reserved, cls, opts, sam, sa, outKey, disp);
     std::wstring full;
     if (RegPathW(parent, sub, full) && InOurReg(full)) {
         Log("RegCreateKeyExW %s -> FAKE", WideToUtf8(full).c_str());
@@ -423,6 +441,7 @@ static LONG WINAPI hRegCreateKeyExW(HKEY parent, LPCWSTR sub, DWORD reserved, LP
     return r;
 }
 static LONG WINAPI hRegCreateKeyA(HKEY parent, LPCSTR sub, PHKEY outKey) {
+    if (!HookActive()) return oRegCreateKeyA(parent, sub, outKey);
     std::wstring full;
     if (RegPathW(parent, Utf8ToWide(sub).c_str(), full) && InOurReg(full)) {
         Log("RegCreateKeyA %s -> FAKE", WideToUtf8(full).c_str());
@@ -434,9 +453,11 @@ static LONG WINAPI hRegCreateKeyA(HKEY parent, LPCSTR sub, PHKEY outKey) {
     return r;
 }
 static LONG WINAPI hRegOpenKeyExA(HKEY parent, LPCSTR sub, DWORD opts, REGSAM sam, PHKEY outKey) {
+    if (!HookActive()) return oRegOpenKeyExA(parent, sub, opts, sam, outKey);
     return hRegOpenKeyExW(parent, Utf8ToWide(sub).c_str(), opts, sam, outKey);
 }
 static LONG WINAPI hRegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD cb) {
+    if (!HookActive()) return oRegQueryValueExW(h, name, res, type, data, cb);
     if (IsFake(h)) {
         FakeKey* fk = reinterpret_cast<FakeKey*>(h);
         std::wstring kl = fk->path;
@@ -455,7 +476,12 @@ static LONG WINAPI hRegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD 
                     else if (*cb < need) { *cb = need; return ERROR_MORE_DATA; }
                     else { memcpy(data, v.data.data(), need); *cb = need; }
                 }
-                Log("RegQueryValueExW %s\\%s -> HIT %lu bytes (fake)", WideToUtf8(fk->path).c_str(), WideToUtf8(name ? name : L"(default)").c_str(), (unsigned long)v.data.size());
+                if (v.type == REG_DWORD && v.data.size() >= 4) {
+                    DWORD dv = 0; memcpy(&dv, v.data.data(), 4);
+                    Log("RegQueryValueExW %s\\%s -> HIT %lu bytes (fake) dword=%lu", WideToUtf8(fk->path).c_str(), WideToUtf8(name ? name : L"(default)").c_str(), (unsigned long)v.data.size(), (unsigned long)dv);
+                } else {
+                    Log("RegQueryValueExW %s\\%s -> HIT %lu bytes (fake)", WideToUtf8(fk->path).c_str(), WideToUtf8(name ? name : L"(default)").c_str(), (unsigned long)v.data.size());
+                }
                 return ERROR_SUCCESS;
             }
         }
@@ -468,12 +494,14 @@ static LONG WINAPI hRegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD 
     return r;
 }
 static LONG WINAPI hRegQueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD cb) {
+    if (!HookActive()) return oRegQueryValueExA(h, name, res, type, data, cb);
     if (IsFake(h)) return hRegQueryValueExW(h, Utf8ToWide(name).c_str(), res, type, data, cb);
     LONG r = oRegQueryValueExA(h, name, res, type, data, cb);
     Log("RegQueryValueExA %s -> %ld", name ? name : "(default)", r);
     return r;
 }
 static LONG WINAPI hRegSetValueExW(HKEY h, LPCWSTR name, DWORD reserved, DWORD type, const BYTE* data, DWORD cb) {
+    if (!HookActive()) return oRegSetValueExW(h, name, reserved, type, data, cb);
     if (IsFake(h)) {
         FakeKey* fk = reinterpret_cast<FakeKey*>(h);
         std::wstring kl = fk->path;
@@ -500,12 +528,14 @@ static LONG WINAPI hRegSetValueExW(HKEY h, LPCWSTR name, DWORD reserved, DWORD t
     return r;
 }
 static LONG WINAPI hRegSetValueExA(HKEY h, LPCSTR name, DWORD reserved, DWORD type, const BYTE* data, DWORD cb) {
+    if (!HookActive()) return oRegSetValueExA(h, name, reserved, type, data, cb);
     if (IsFake(h)) return hRegSetValueExW(h, Utf8ToWide(name).c_str(), reserved, type, data, cb);
     LONG r = oRegSetValueExA(h, name, reserved, type, data, cb);
     Log("RegSetValueExA %s -> %ld", name ? name : "(default)", r);
     return r;
 }
 static LONG WINAPI hRegDeleteValueW(HKEY h, LPCWSTR name) {
+    if (!HookActive()) return oRegDeleteValueW(h, name);
     if (IsFake(h)) {
         FakeKey* fk = reinterpret_cast<FakeKey*>(h);
         std::wstring kl = fk->path;
@@ -524,12 +554,14 @@ static LONG WINAPI hRegDeleteValueW(HKEY h, LPCWSTR name) {
     return r;
 }
 static LONG WINAPI hRegDeleteValueA(HKEY h, LPCSTR name) {
+    if (!HookActive()) return oRegDeleteValueA(h, name);
     if (IsFake(h)) return hRegDeleteValueW(h, Utf8ToWide(name).c_str());
     LONG r = oRegDeleteValueA(h, name);
     Log("RegDeleteValueA %s -> %ld", name ? name : "(default)", r);
     return r;
 }
 static LONG WINAPI hRegCloseKey(HKEY h) {
+    if (!HookActive()) return oRegCloseKey(h);
     if (IsFake(h)) {
         Log("RegCloseKey %s (fake)", WideToUtf8(reinterpret_cast<FakeKey*>(h)->path).c_str());
         DropFake(h);
@@ -540,12 +572,23 @@ static LONG WINAPI hRegCloseKey(HKEY h) {
 
 // ------------------------------------------------------------------ audio ----
 static MMRESULT WINAPI hWaveOutOpen(HWAVEOUT* h, UINT id, LPCWAVEFORMATEX fmt, DWORD_PTR cb, DWORD_PTR inst, DWORD flags) {
+    if (!HookActive()) return oWaveOutOpen(h, id, fmt, cb, inst, flags);
     Log("waveOutOpen id=%u -> MUTED", id);
     return MMSYSERR_NOMEM;
 }
 static MMRESULT WINAPI hWaveInOpen(HWAVEIN* h, UINT id, LPCWAVEFORMATEX fmt, DWORD_PTR cb, DWORD_PTR inst, DWORD flags) {
+    if (!HookActive()) return oWaveInOpen(h, id, fmt, cb, inst, flags);
     Log("waveInOpen id=%u -> MUTED", id);
     return MMSYSERR_NOMEM;
+}
+
+// ------------------------------------------------------------ input capture ----
+typedef BOOL (WINAPI* ClipCursor_t)(const RECT*);
+static ClipCursor_t oClipCursor;
+static BOOL WINAPI hClipCursor(const RECT* r) {
+    if (!HookActive()) return oClipCursor(r);
+    Log("ClipCursor -> blocked (no input capture)");
+    return TRUE;
 }
 
 // ------------------------------------------------------------------ install ----
@@ -591,6 +634,9 @@ void InstallStateHooks(HMODULE m) {
     if (g_mute) {
         Hook(m, "WINMM.dll", "waveOutOpen", (void*)hWaveOutOpen, (void**)&oWaveOutOpen, false);
         Hook(m, "WINMM.dll", "waveInOpen", (void*)hWaveInOpen, (void**)&oWaveInOpen, false);
+    }
+    if (g_noInput || g_test_mode) {
+        Hook(m, "USER32.dll", "ClipCursor", (void*)hClipCursor, (void**)&oClipCursor, false);
     }
     Log("state hooks installed (gameDir=%s stateDir=%s park=%d mute=%d)", WideToUtf8(g_gameDir).c_str(), WideToUtf8(g_stateDir).c_str(), g_park ? 1 : 0, g_mute ? 1 : 0);
 }

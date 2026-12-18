@@ -4,6 +4,8 @@
 #include <shlobj.h>
 #include <string>
 
+volatile LONG g_active = 0;
+
 static bool EnsureDirs(const std::wstring& base) {
     const wchar_t* subs[] = {L"", L"\\config", L"\\saves", L"\\logs", L"\\cache"};
     for (auto s : subs) {
@@ -59,6 +61,37 @@ static bool EnvFlag(const wchar_t* name) {
     return GetEnvironmentVariableW(name, buf, 8) > 0 && buf[0] == L'1';
 }
 
+typedef BOOL (WINAPI* SetProcessDpiAwarenessContext_t)(DPI_AWARENESS_CONTEXT);
+typedef HRESULT (WINAPI* SetProcessDpiAwareness_t)(int);
+typedef BOOL (WINAPI* SetProcessDPIAware_t)(void);
+
+// Unity 3.5 is not DPI aware: Windows bitmap-stretches the window on scaled displays (blurry).
+// The DLL is injected while the process is still suspended, so setting PerMonitorV2 here runs
+// before the player creates any window.
+static void MakeProcessDpiAware() {
+    HMODULE user = GetModuleHandleW(L"user32.dll");
+    if (user) {
+        auto setCtx = reinterpret_cast<SetProcessDpiAwarenessContext_t>(GetProcAddress(user, "SetProcessDpiAwarenessContext"));
+        if (setCtx && setCtx(reinterpret_cast<DPI_AWARENESS_CONTEXT>(-4))) { // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            Log("dpi: process set to PerMonitorV2");
+            return;
+        }
+    }
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    if (shcore) {
+        auto setAware = reinterpret_cast<SetProcessDpiAwareness_t>(GetProcAddress(shcore, "SetProcessDpiAwareness"));
+        if (setAware && SUCCEEDED(setAware(2))) { // PROCESS_PER_MONITOR_DPI_AWARE
+            Log("dpi: process set to PerMonitor (shcore)");
+            return;
+        }
+    }
+    if (user) {
+        auto old = reinterpret_cast<SetProcessDPIAware_t>(GetProcAddress(user, "SetProcessDPIAware"));
+        if (old && old()) { Log("dpi: process set to system aware (fallback)"); return; }
+    }
+    Log("dpi: could not set awareness");
+}
+
 static void Init() {
     std::wstring state = std::wstring(g_stateDir);
     // log path: env SLENDERMOD_LOG, else My Games\Slender\logs\mod.log
@@ -77,6 +110,7 @@ static void Init() {
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
+        MakeProcessDpiAware();
         std::wstring game = ExeDir();
         wcsncpy(g_gameDir, game.c_str(), MAX_PATH - 1);
         g_gameDir[MAX_PATH - 1] = 0;
@@ -93,10 +127,15 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         EnsureDirs(g_stateDir);
         g_park = EnvFlag(L"SLENDERMOD_PARK");
         g_mute = EnvFlag(L"SLENDERMOD_MUTE");
+        g_noInput = EnvFlag(L"SLENDERMOD_NOINPUT");
         g_test_mode = EnvFlag(L"SLENDERMOD_TEST");
+        g_active = 1;
         Init();
     } else if (reason == DLL_PROCESS_DETACH) {
-        Log("=== detach ===");
+        // Stop every hook before static state is torn down (a hook firing during exit would
+        // touch destructed objects and exit with 0xC0000005).
+        g_active = 0;
+        Log("=== detach (hooks disabled) ===");
         LogShutdown();
     }
     return TRUE;

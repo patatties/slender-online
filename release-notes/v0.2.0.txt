@@ -1,0 +1,38 @@
+Slender Online mod v0.2.0 — eerste productieversie
+====================================================
+
+Deze release vervangt de v0.1.0 PoC. Slender: The Eight Pages krijgt een eigen rustige
+launcher en een mod-laag die het spel geschikt maakt voor moderne schermen, zonder de
+vanilla-bestanden aan te raken.
+
+Nieuw
+-----
+- Eigen launcher (slender_launcher.exe, GUI, PerMonitorV2 DPI-bewust) in donkere
+  Slender-stijl: resolutie (1280x720 t/m 3840x2160, incl. 3440x1440 en 3840x1600 als
+  virtuele ultrawide-modi), weergavemodus (windowed / borderless / fullscreen),
+  framerate (monitor-refresh / 60 / 100 / 144 / off) en een PLAY-knop (Enter).
+  Opties (updates uitstellen) achter een klein Options-overlay.
+- Unity's "Slender Configuration"-dialoog wordt op elk pad overgeslagen; de launcher
+  levert de beeldinstellingen. Instellingen in Documenten\My Games\Slender\config\launcher.ini.
+- Moderne resoluties en ultrawide: de gekozen resolutie wordt een echte backbuffer/venster,
+  niet uitgerekt (Unity-projectie is verticaal, Hor+), menu's en tekst blijven leesbaar.
+  Borderless is een randloos venster op monitorformaat.
+- Framerate-begrenzing (QPC-pacer, hybride Sleep+spin) op de refresh rate van de monitor
+  waar het venster staat, of een vaste waarde. Vsync staat uit; de pacer doet het tempo.
+  De spelsnelheid verandert niet (Unity Time.deltaTime).
+- Alle state naar Documenten\My Games\Slender\{config,saves,logs,cache}: PlayerPrefs naar
+  config\playerprefs.txt, unity_output_log.txt naar logs\. Niets naast de exe, niets in het
+  Windows-register, vanilla blijft onaangeroerd.
+- Klein versienummer "SLENDER MOD V0.2.0" rechtsonder in het hoofdmenu.
+- Self-update in de launcher: bij het starten kort (3 s) GitHub releases/latest van
+  patatties/slender-online checken, mod-zip + launcher-exe + checksums.txt downloaden,
+  SHA-256 verifiëren, uitpakken naar cache\mod\<versie>\ en de launcher-exe in-place
+  vervangen (.old, herstart). Offline of uitgesteld: gewoon starten.
+  Log in logs\update.log; --update-only / --no-ui voor TwoFly en tests.
+- Netjes afsluiten: hooks staan uit tijdens DLL_PROCESS_DETACH; Quit geeft exitcode 0.
+
+Bewust niet
+-----------
+- Geen multiplayer (LAN/Steam/lobby). Slender: The Eight Pages is singleplayer; op verzoek
+  van Peter slaan we deze spel-mod over. twofly.json heeft lan:false / steam:false.
+- Nog geen repack-EXE: die volgt in de volgende fase (VFS uit de exe, stub + mod-deel).

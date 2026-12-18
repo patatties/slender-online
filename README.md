@@ -1,33 +1,106 @@
-# Slender Online (mod)
+# Slender Online
 
-Mod voor **Slender: The Eight Pages** (Unity 3.5.5f3, 32-bit, Windows).
+Mod voor **Slender: The Eight Pages** (Unity 3.5.5f3, 32-bit, Windows): een eigen rustige launcher
+plus een mod-laag die het spel geschikt maakt voor moderne schermen en framerates, zonder de
+bestanden van het spel aan te raken.
 
-- `src/launcher/launcher.cpp` — GUI-launcher: start de game suspended, injecteert
-  `slender_mod.dll` via `CreateRemoteThread(LoadLibraryW)`, wacht en ruimt op (job object).
-- `src/hook/` — geïnjecteerde DLL:
-  - `state_hooks.cpp` — bestands- en registry-hooks (state naar `Documenten\My Games\Slender\`),
-    dialoog-skip (Unity ScreenSelector), mute.
-  - `d3d9.cpp` — D3D9-hooks: Direct3D9Ex-fallback (nodig op verborgen/occludeerde desktops),
-    managed-pool-emulatie, Present/Reset, versie-overlay, screenshots.
-  - `iat.cpp`, `log.cpp`, `dllmain.cpp`.
-- `build.sh` — bouwt met llvm-mingw (i686): `work\build\slender_mod.dll` + `slender_launcher.exe`.
+- **Geen multiplayer.** Slender: The Eight Pages is een singleplayer-spel. In afwijking van de
+  standaard GamesDev-afspraak (LAN + Steam) heeft Peter aangegeven dat dit spel geen multiplayer
+  nodig heeft; `twofly.json` houdt `lan:false` / `steam:false`.
+- **Geen originele spelbestanden in deze repo.** Spelers gebruiken hun eigen, legaal verkregen
+  kopie van het spel.
+
+## Wat het doet
+
+- **Launcher** (`slender_launcher.exe`, GUI, DPI-bewust): kies resolutie (1280x720 t/m 3840x2160,
+  incl. ultrawide 3440x1440 en 3840x1600), weergavemodus (windowed / borderless / fullscreen) en
+  framerate (monitor-refresh / 60 / 100 / 144 / off); één PLAY-knop (Enter). De opties staan in
+  `Documenten\My Games\Slender\config\launcher.ini`. Unity's "Slender Configuration"-dialoog wordt
+  altijd overgeslagen.
+- **Beeld**: de gekozen resolutie wordt een echte backbuffer/venster, niet uitgerekt. Windows
+  DPI-schaling maakt het beeld niet wazig (het spelproces is PerMonitorV2).
+- **Framerate**: standaard begrensd op de refresh rate van de monitor waar het venster op staat
+  (QPC-pacer); de spelsnelheid verandert niet.
+- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.2.0`).
+- **State**: alles in `Documenten\My Games\Slender\` (`config\launcher.ini`,
+  `config\playerprefs.txt`, `logs\`, `cache\`, `saves\`). Niets naast de exe, niets in het register.
+- **Self-update**: de launcher kijkt bij het starten naar de nieuwste release van
+  `patatties/slender-online`, verifieert SHA-256 van de downloads en werkt de mod en zichzelf bij.
+  Offline of uitgesteld (Options → Defer updates): gewoon starten.
+
+## Gebruiken
+
+1. Start `launcher\slender_launcher.exe` uit de mod-map, of laat TwoFly het spel starten.
+2. Kies desgewenst resolutie/modus/framerate en druk op PLAY (of Enter).
+
+Vanaf de opdrachtregel:
+
+```
+slender_launcher.exe [--game "<pad>\Slender - The Eight Pages.exe"] [--no-ui]
+                     [--res 3440x1440] [--windowed|--borderless|--fullscreen]
+                     [--fps refresh|60|100|144|off] [--no-update]
+slender_launcher.exe --update-only [--no-ui]      # headless updaten (TwoFly UPDATE)
+```
+
+Testmodus (nooit fullscreen, nooit geluid, venster offscreen, geen invoer grijpen):
+
+```
+slender_launcher.exe --game "<pad>\Slender - The Eight Pages.exe" --state <teststate>
+  --shots <map> --shot-at 5 --run-seconds 8 --test --windowed --mute --no-input-capture --res 1280x720
+```
 
 ## Bouwen
 
-```
-./build.sh              # vanaf Git Bash, gebruikt ..\..\_tools\llvm-mingw
-```
-
-## Testen (windowed, muted, geen invoer kapen)
+Nodig: llvm-mingw (i686) in `..\..\_tools\llvm-mingw` (of `SLENDER_LLVM=<pad>`), Git Bash. Geen cmake.
 
 ```
-slender_launcher.exe --game "<pad>\Slender - The Eight Pages.exe" ^
-  --dll "<pad>\slender_mod.dll" --state "<teststate>" --log "<launcher.log>" ^
-  --shots "<shotmap>" --shot-at 5,10 --run-seconds 14 --test
+./build.sh                 # -> ..\work\build\slender_mod.dll + slender_launcher.exe
+./build.sh <uitmap>        # eigen outputmap
 ```
 
-Testmodus: windowed 1280x720, venster offscreen geparkeerd, audio gemute, ScreenSelector-dialoog
-overgeslagen, screenshots van de backbuffer en versie-overlay rechtsonder.
+`VERSION` is de semver van de mod; de launcher-exe krijgt die als FileVersion/ProductVersion
+(`src/launcher/launcher.rc.in` + `launcher.manifest` met PerMonitorV2).
 
-Status: analyse + PoC (v0.1.0). Zie `work/notes/design.md` voor het volledige ontwerp, de
-bewezen resultaten en de vervolgfase (resoluties/ultrawide, DPI, VFS-repack, self-update).
+## Release klaarzetten
+
+```
+powershell -ExecutionPolicy Bypass -File tools\release.ps1
+```
+
+Zet in `..\work\release\<versie>\` klaar (publiceert niets):
+
+| Asset | Inhoud |
+|---|---|
+| `slender-mod-<ver>.zip` | mod-pakket: `launcher/slender_launcher.exe`, `launcher/slender_mod.dll`, `launcher/twofly.json`, `README.md` |
+| `slender-launcher-<ver>.exe` | losse launcher-exe voor de in-place self-update |
+| `twofly.json` | manifest van deze versie |
+| `checksums.txt` | SHA-256 van elk asset (ook `twofly.json`) |
+| `release-notes-v<ver>.txt` | kopie van de release notes (tekst voor de GitHub-release) |
+
+Een GitHub-release is pas zichtbaar voor de updater als hij **niet** als prerelease of draft is
+gemarkeerd (`releases/latest`).
+
+## Bronindeling
+
+```
+VERSION                     semver van de mod
+twofly.json                 TwoFly-manifest (entry launcher/slender_launcher.exe)
+build.sh                    bouwt DLL + launcher (llvm-mingw i686)
+src/launcher/launcher.cpp   GUI-launcher, instellingen, injectie, testmodus
+src/launcher/update.cpp     self-update (GitHub releases, SHA-256, in-place exe-vervanging)
+src/hook/state_hooks.cpp    bestands-, registry-, dialoog- en audiohooks
+src/hook/d3d9.cpp           D3D9/Ex-hooks, resoluties, venstermodi, pacer, overlay, screenshots
+src/hook/dllmain.cpp        DLL-init, DPI, crash-logging, detach
+docs/design.md              ontwerp en gemeten gedrag
+release-notes/              release notes per versie
+tools/release.ps1           release-assets klaarzetten
+```
+
+## Status
+
+- v0.2.0 — productie-mod: launcher, resoluties/ultrawide, framerate-begrenzing, stateless state,
+  versienummer in het hoofdmenu, self-update.
+- Volgende fase: repack naar één `Slender.exe` met VFS (zie `docs/design.md` §5).
+
+Slender: The Eight Pages is een handelsmerk van de respectievelijke eigenaren. Dit is een
+onofficieel fanproject zonder banden met de rechthebbenden.

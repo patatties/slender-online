@@ -1,5 +1,12 @@
+# Build output (nooit committen)
 build/
 *.o
 *.obj
 *.dll
 *.exe
+*.res
+launcher.rc
+
+# Klaargezette releases
+release/
+dist/
