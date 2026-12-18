@@ -1,0 +1,103 @@
+// Slender Online injected mod DLL entry (own code).
+#include "hook.h"
+#include "../common/log.h"
+#include <shlobj.h>
+#include <string>
+
+static bool EnsureDirs(const std::wstring& base) {
+    const wchar_t* subs[] = {L"", L"\\config", L"\\saves", L"\\logs", L"\\cache"};
+    for (auto s : subs) {
+        std::wstring p = base + s;
+        CreateDirectoryW(p.c_str(), nullptr);
+    }
+    return true;
+}
+
+static std::wstring DocumentsDir() {
+    PWSTR p = nullptr;
+    std::wstring out;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &p)) && p) out = p;
+    if (p) CoTaskMemFree(p);
+    if (out.empty()) {
+        wchar_t buf[MAX_PATH];
+        if (GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH)) out = std::wstring(buf) + L"\\Documents";
+    }
+    return out;
+}
+
+static std::wstring ExeDir() {
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring p(path, n);
+    size_t pos = p.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? L"." : p.substr(0, pos);
+}
+
+static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS* ep) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == 0x80000003 || code == 0x406D1388) return EXCEPTION_CONTINUE_SEARCH; // breakpoints / MSVC thread-name exception
+    uintptr_t eip = (uintptr_t)ep->ContextRecord->Eip;
+    HMODULE m = nullptr;
+    wchar_t modpath[MAX_PATH] = L"?";
+    uintptr_t off = eip;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(eip), &m) && m) {
+        GetModuleFileNameW(m, modpath, MAX_PATH);
+        off = eip - reinterpret_cast<uintptr_t>(m);
+    }
+    Log("CRASH code=%08lX eip=%p (%ls+0x%X) esp=%p", (unsigned long)code, (void*)eip, modpath, (unsigned)off,
+        (void*)(uintptr_t)ep->ContextRecord->Esp);
+    Log("CRASH regs eax=%08lX ebx=%08lX ecx=%08lX edx=%08lX esi=%08lX edi=%08lX ebp=%08lX",
+        (unsigned long)ep->ContextRecord->Eax, (unsigned long)ep->ContextRecord->Ebx, (unsigned long)ep->ContextRecord->Ecx,
+        (unsigned long)ep->ContextRecord->Edx, (unsigned long)ep->ContextRecord->Esi, (unsigned long)ep->ContextRecord->Edi,
+        (unsigned long)ep->ContextRecord->Ebp);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static bool EnvFlag(const wchar_t* name) {
+    wchar_t buf[8] = {0};
+    return GetEnvironmentVariableW(name, buf, 8) > 0 && buf[0] == L'1';
+}
+
+static void Init() {
+    std::wstring state = std::wstring(g_stateDir);
+    // log path: env SLENDERMOD_LOG, else My Games\Slender\logs\mod.log
+    wchar_t envbuf[MAX_PATH * 2] = {0};
+    std::wstring logPath;
+    if (GetEnvironmentVariableW(L"SLENDERMOD_LOG", envbuf, MAX_PATH * 2) > 0) logPath = envbuf;
+    else logPath = std::wstring(g_stateDir) + L"\\logs\\mod.log";
+    LogInit(logPath.c_str());
+    Log("=== Slender Online mod v" MOD_VERSION " attached (pid=%lu) ===", (unsigned long)GetCurrentProcessId());
+    Log("exeDir=%s stateDir=%s log=%s", WideToUtf8(g_gameDir[0] ? g_gameDir : L"?").c_str(), WideToUtf8(g_stateDir).c_str(), WideToUtf8(logPath).c_str());
+    AddVectoredExceptionHandler(1, CrashVeh);
+    D3dInit();
+    InstallStateHooks(GetModuleHandleW(nullptr));
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(inst);
+        std::wstring game = ExeDir();
+        wcsncpy(g_gameDir, game.c_str(), MAX_PATH - 1);
+        g_gameDir[MAX_PATH - 1] = 0;
+        wchar_t envbuf[MAX_PATH] = {0};
+        if (GetEnvironmentVariableW(L"SLENDERMOD_STATE_DIR", envbuf, MAX_PATH) > 0) {
+            wcsncpy(g_stateDir, envbuf, MAX_PATH - 1);
+            g_stateDir[MAX_PATH - 1] = 0;
+        } else {
+            std::wstring docs = DocumentsDir();
+            std::wstring st = docs + L"\\My Games\\Slender";
+            wcsncpy(g_stateDir, st.c_str(), MAX_PATH - 1);
+            g_stateDir[MAX_PATH - 1] = 0;
+        }
+        EnsureDirs(g_stateDir);
+        g_park = EnvFlag(L"SLENDERMOD_PARK");
+        g_mute = EnvFlag(L"SLENDERMOD_MUTE");
+        g_test_mode = EnvFlag(L"SLENDERMOD_TEST");
+        Init();
+    } else if (reason == DLL_PROCESS_DETACH) {
+        Log("=== detach ===");
+        LogShutdown();
+    }
+    return TRUE;
+}

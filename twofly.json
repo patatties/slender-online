@@ -1,0 +1,16 @@
+{
+  "id": "slender",
+  "title": "Slender: The Eight Pages",
+  "type": "mod",
+  "version": "0.1.0",
+  "requires_vanilla": {
+    "files": ["Slender - The Eight Pages.exe"],
+    "sha256": {
+      "Slender - The Eight Pages.exe": "ce78bd4d359a3883eb9e3a0c75b8af2d48369269e92309f7a5bb34eb77040a7c"
+    }
+  },
+  "entry": "launcher/slender_launcher.exe",
+  "update": { "provider": "github-releases", "repo": "patatties/slender-online" },
+  "save_dir": "%DOCUMENTS%\\My Games\\Slender",
+  "multiplayer": { "lan": false, "steam": false }
+}
