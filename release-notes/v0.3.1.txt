@@ -1,0 +1,54 @@
+Slender Online mod v0.3.1 — live fixes: borderless venster en fullscreen-hoofdmenu
+==============================================================================
+
+Twee bugs die op het echte scherm in v0.3.0 zaten zijn opgelost. Verder is alles van v0.3.0
+ongewijzigd (VFS/repack-route, resoluties incl. ultrawide, framerate-pacer, state in
+Documenten\My Games\Slender, self-update, versie-overlay).
+
+Opgelost
+--------
+- **Borderless is nu een echt randloos venster.** In v0.3.0 was alleen de backbuffer
+  borderless (1920x1080), maar zette Unity 3.5 na het aanmaken van het D3D-device zijn eigen
+  vensterstijl/positie terug: het venster kreeg weer een titelbalk (WS_CAPTION, geen
+  WS_POPUP) en was kleiner dan de monitor (1829x1054 op 45,13 in plaats van 1920x1080 op 0,0).
+  De mod past de randloze stijl en het monitorvullende rect nu opnieuw toe op de thread die het
+  venster bezit (via een korte timer, omdat SetWindowLongPtr/SetWindowPos vanuit de render-
+  thread kan deadlocken). Resultaat: WS_POPUP zonder WS_CAPTION, rect = monitor (0,0,1920,1080),
+  backbuffer 1920x1080. Windowed (1280x720) en fullscreen (exclusieve D3D9-mode) houden hun
+  eigen pad.
+
+- **Fullscreen-hoofdmenu niet meer kapot (geen horizontale strepen).** Oorzaak was de
+  D3D9-mode-lijst: de driver meldde meer adaptermodes dan EnumAdapterModes daadwerkelijk
+  teruggaf (bijv. X1R5G5B5: telling 9, enumeratie 0; X8R8G8B8: 58 gemeld, 52 geldig). Unity 3.5
+  negeert het Enum-resultaat en voegde de ongebruikte D3DDISPLAYMODE (174128424 x 1928214067)
+  als modus toe. Die rommelmodus won in fullscreen de "dichtstbijzijnde mode"-zoektocht
+  (32-bits overflow van de afstandsmaat) en leverde een D3D-device van 1766244 x 1928214067 op,
+  waardoor het hele menu horizontaal werd uitgerekt. De mod telt en enumereert nu alleen de
+  geldige prefix van de drivermodes en zet daar de virtuele ultrawide/4K-modes bovenop.
+
+- **ScreenManager-waarden altijd geforceerd.** De waarden `Screenmanager Resolution Width`,
+  `Screenmanager Resolution Height` en `Screenmanager Is Fullscreen mode` worden bij het lezen
+  altijd beantwoord met de launcher-keuze (ook als er een oude/rommelwaarde in PlayerPrefs staat)
+  en bij het schrijven altijd op de launcher-keuze gezet. Zo kan de UI-layout nooit meer van een
+  dialoog- of driverwaarde afhangen, in welk pad dan ook (productie, borderless, fullscreen,
+  windowed, verse of bestaande state).
+
+Getest (echte scherm, 1920x1080-monitor, productiepad zonder --test)
+--------------------------------------------------------------------
+- borderless 1920x1080: stijl 0x94000000 (WS_POPUP, geen WS_CAPTION), rect [0,0,1920,1080],
+  backbuffer 1920x1080, hoofdmenu correct, exitcode 0, desktop hersteld.
+- fullscreen 1920x1080 en 1280x720 (echte mode-wissel): Windowed=0, hoofdmenu correct (backbuffer
+  én schermopname), exitcode 0, desktopresolutie na afloop 1920x1080.
+- windowed 1280x720: venster 1286x749 (client 1280x720), hoofdmenu correct, exitcode 0.
+- Regressies: repack-matrix 1280x720/1920x1080/3440x1440, losse mod-route (TwoFly), nette quit
+  (WM_CLOSE, exit 0), beschadigde-exe-testen (exit 12), self-update (mod+stub, mod-only,
+  verkeerde hash, ontbrekende checksum, offline, echte GitHub-API), read-only fallback.
+- Opruiming: %TEMP%\Slender-online weg, geen restprocessen, vanilla sha256-identiek,
+  My Games\Slender onaangeroerd.
+
+Release-assets
+--------------
+- slender-mod-0.3.1.zip            mod-pakket (launcher\, README.md)
+- slender-launcher-0.3.1.exe       losse launcher voor de mod-route / self-update
+- slender-repack-stub-0.3.1.exe    stub-deel voor de repack self-update (onze eigen code)
+- twofly.json, checksums.txt (SHA-256 van elk asset)

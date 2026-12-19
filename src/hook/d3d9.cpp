@@ -386,6 +386,12 @@ static int MonitorRefreshHz(HWND wnd) {
 }
 
 // Applies the launcher's display choice (windowed / borderless / fullscreen) to the Unity window.
+// v0.3.1 note: Unity 3.5 re-applies its own window style/position after HookDevice/Reset. Window
+// changes must run on the window's owner thread (the engine's render thread deadlocks on a
+// cross-thread SetWindowLongPtr while the main thread waits for it), so for borderless a timer on
+// the owner thread re-applies the borderless window until it sticks. See EnsureBorderless().
+static void ArmBorderlessTimer(HWND wnd);
+
 static void ApplyWindowMode(HWND wnd) {
     if (!wnd) return;
     RECT mon; wchar_t dev[64] = L"";
@@ -413,6 +419,7 @@ static void ApplyWindowMode(HWND wnd) {
         SetWindowLongPtrW(wnd, GWL_STYLE, (GetWindowLongPtrW(wnd, GWL_STYLE) & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
         SetWindowPos(wnd, HWND_TOP, mon.left, mon.top, monW, monH, SWP_NOACTIVATE | SWP_FRAMECHANGED);
         Log("window: borderless %dx%d on monitor %dx%d", monW, monH, monW, monH);
+        ArmBorderlessTimer(wnd);
     } else if (g_mode == 2) { // fullscreen: D3D exclusive; popup window at monitor resolution
         SetWindowLongPtrW(wnd, GWL_STYLE, (GetWindowLongPtrW(wnd, GWL_STYLE) & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
         SetWindowPos(wnd, HWND_TOP, mon.left, mon.top, g_resW, g_resH, SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -427,6 +434,41 @@ static void ApplyWindowMode(HWND wnd) {
         SetWindowPos(wnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         Log("window: windowed %dx%d client (outer %dx%d) at %d,%d", g_resW, g_resH, w, h, x, y);
     }
+}
+
+// Borderless keep-alive: runs on the window's owner (main) thread via a timer, because the
+// Present hook runs on the render thread where SetWindowLongPtr/SetWindowPos can deadlock.
+static unsigned g_borderlessFixes = 0;
+static int g_borderlessTicks = 0;
+static void EnsureBorderless(HWND wnd) {
+    if (!wnd || g_park || g_test_mode || g_mode != 1) return;
+    RECT mon; wchar_t dev[64] = L"";
+    MonitorInfoFor(wnd, &mon, dev, 64);
+    int monW = mon.right - mon.left, monH = mon.bottom - mon.top;
+    LONG_PTR st = GetWindowLongPtrW(wnd, GWL_STYLE);
+    RECT rc{};
+    GetWindowRect(wnd, &rc);
+    bool styleOk = (st & WS_POPUP) && !(st & WS_CAPTION) && (st & WS_VISIBLE);
+    bool rectOk = rc.left == mon.left && rc.top == mon.top &&
+                  (rc.right - rc.left) == monW && (rc.bottom - rc.top) == monH;
+    if (styleOk && rectOk) return;
+    SetWindowLongPtrW(wnd, GWL_STYLE, (st & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
+    SetWindowPos(wnd, HWND_TOP, mon.left, mon.top, monW, monH, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    ++g_borderlessFixes;
+    if (g_borderlessFixes <= 5 || (g_borderlessFixes % 120) == 0)
+        Log("window: borderless enforced (fix #%u, style %08lX -> %08lX, rect %ld,%ld %ldx%ld -> monitor %d,%d %dx%d)",
+            g_borderlessFixes, (unsigned long)st, (unsigned long)GetWindowLongPtrW(wnd, GWL_STYLE),
+            rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, mon.left, mon.top, monW, monH);
+}
+static void CALLBACK BorderlessTimerProc(HWND, UINT, UINT_PTR id, DWORD) {
+    if (!g_wnd) return;
+    if (++g_borderlessTicks > 60) { KillTimer(g_wnd, id); return; } // ~12 s, then stop
+    EnsureBorderless(g_wnd);
+}
+static void ArmBorderlessTimer(HWND wnd) {
+    if (!wnd || g_park || g_test_mode || g_mode != 1) return;
+    g_borderlessTicks = 0;
+    SetTimer(wnd, 0x5B1, 200, BorderlessTimerProc);
 }
 
 // ----------------------------------------------------------- frame pacer ----
@@ -800,9 +842,35 @@ static GetAdapterModeCount_t oGetAdapterModeCount = nullptr;
 typedef HRESULT (STDMETHODCALLTYPE* EnumAdapterModes_t)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
 static EnumAdapterModes_t oEnumAdapterModes = nullptr;
 
+struct ModeCountCache { IDirect3D9* d; UINT adapter; D3DFORMAT fmt; UINT valid; };
+static ModeCountCache g_modeCountCache[16];
+static int g_modeCountCacheN = 0;
+
+// v0.3.1: the driver can report more modes than EnumAdapterModes actually returns (e.g. format
+// X1R5G5B5: count 9 but every Enum fails). Unity 3.5 ignores the Enum result and adds the
+// uninitialised D3DDISPLAYMODE to its mode list; that garbage entry later won the fullscreen
+// nearest-mode search (integer overflow) and produced garbage device dimensions (1766244 x
+// 1928214067) -> stretched/striped menu. Only count/enumerate the valid prefix.
+static UINT RealValidModeCount(IDirect3D9* d, UINT a, D3DFORMAT fmt) {
+    if (!oGetAdapterModeCount || !oEnumAdapterModes) return 0;
+    for (int i = 0; i < g_modeCountCacheN; ++i)
+        if (g_modeCountCache[i].d == d && g_modeCountCache[i].adapter == a && g_modeCountCache[i].fmt == fmt)
+            return g_modeCountCache[i].valid;
+    UINT driver = oGetAdapterModeCount(d, a, fmt);
+    UINT valid = 0;
+    for (UINT i = 0; i < driver; ++i) {
+        D3DDISPLAYMODE m{};
+        if (FAILED(oEnumAdapterModes(d, a, fmt, i, &m))) break;
+        ++valid;
+    }
+    if (g_modeCountCacheN < 16) g_modeCountCache[g_modeCountCacheN++] = {d, a, fmt, valid};
+    if (valid != driver)
+        Log("GetAdapterModeCount fmt=%d adapter=%u: driver reports %u, only %u enumerate -> using %u", (int)fmt, a, driver, valid, valid);
+    return valid;
+}
 static bool RealHasModeLegacy(IDirect3D9* d, UINT a, D3DFORMAT fmt, int w, int h) {
-    if (!oGetAdapterModeCount) return false;
-    UINT n = oGetAdapterModeCount(d, a, fmt);
+    if (!oGetAdapterModeCount || !oEnumAdapterModes) return false;
+    UINT n = RealValidModeCount(d, a, fmt);
     for (UINT i = 0; i < n; ++i) {
         D3DDISPLAYMODE m{};
         if (SUCCEEDED(oEnumAdapterModes(d, a, fmt, i, &m)) && (int)m.Width == w && (int)m.Height == h) return true;
@@ -812,7 +880,7 @@ static bool RealHasModeLegacy(IDirect3D9* d, UINT a, D3DFORMAT fmt, int w, int h
 static UINT STDMETHODCALLTYPE hGetAdapterModeCount(IDirect3D9* d, UINT a, D3DFORMAT fmt) {
     if (!HookActive()) return oGetAdapterModeCount(d, a, fmt);
     if (!oGetAdapterModeCount) return 0;
-    UINT real = oGetAdapterModeCount(d, a, fmt);
+    UINT real = RealValidModeCount(d, a, fmt);
     UINT extra = 0;
     for (auto& v : kVirtualModes)
         if (!RealHasModeLegacy(d, a, fmt, v.w, v.h)) ++extra;
@@ -821,8 +889,12 @@ static UINT STDMETHODCALLTYPE hGetAdapterModeCount(IDirect3D9* d, UINT a, D3DFOR
 static HRESULT STDMETHODCALLTYPE hEnumAdapterModes(IDirect3D9* d, UINT a, D3DFORMAT fmt, UINT idx, D3DDISPLAYMODE* out) {
     if (!HookActive()) return oEnumAdapterModes(d, a, fmt, idx, out);
     if (!oEnumAdapterModes || !oGetAdapterModeCount) return D3DERR_INVALIDCALL;
-    UINT real = oGetAdapterModeCount(d, a, fmt);
-    if (idx < real) return oEnumAdapterModes(d, a, fmt, idx, out);
+    UINT real = RealValidModeCount(d, a, fmt);
+    if (idx < real) {
+        HRESULT hr = oEnumAdapterModes(d, a, fmt, idx, out);
+        if (FAILED(hr) && out) memset(out, 0, sizeof(*out));
+        return hr;
+    }
     UINT k = idx - real;
     for (auto& v : kVirtualModes) {
         if (RealHasModeLegacy(d, a, fmt, v.w, v.h)) continue;
@@ -834,6 +906,7 @@ static HRESULT STDMETHODCALLTYPE hEnumAdapterModes(IDirect3D9* d, UINT a, D3DFOR
         }
         --k;
     }
+    if (out) memset(out, 0, sizeof(*out));
     return D3DERR_INVALIDCALL;
 }
 

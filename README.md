@@ -18,16 +18,18 @@ bestanden van het spel aan te raken.
   `Documenten\My Games\Slender\config\launcher.ini`. Unity's "Slender Configuration"-dialoog wordt
   altijd overgeslagen.
 - **Beeld**: de gekozen resolutie wordt een echte backbuffer/venster, niet uitgerekt. Windows
-  DPI-schaling maakt het beeld niet wazig (het spelproces is PerMonitorV2).
+  DPI-schaling maakt het beeld niet wazig (het spelproces is PerMonitorV2). **Borderless** is een
+  echt randloos venster over de monitor (`WS_POPUP`, geen titelbalk, rect = monitor). **Fullscreen**
+  is een echte D3D9-exclusieve mode met automatisch herstel van de desktopresolutie.
 - **Framerate**: standaard begrensd op de refresh rate van de monitor waar het venster op staat
   (QPC-pacer); de spelsnelheid verandert niet.
-- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.3.0`).
+- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.3.1`).
 - **State**: alles in `Documenten\My Games\Slender\` (`config\launcher.ini`,
   `config\playerprefs.txt`, `logs\`, `cache\`, `saves\`). Niets naast de exe, niets in het register.
 - **Self-update**: de launcher kijkt bij het starten naar de nieuwste release van
   `patatties/slender-online`, verifieert SHA-256 van de downloads en werkt de mod en zichzelf bij.
   Offline of uitgesteld (Options → Defer updates): gewoon starten.
-- **VFS (v0.3.0)**: in de repack (`Slender.exe`) staan de vanilla-bestanden ruw in de exe; alleen
+- **VFS (v0.3.0+)**: in de repack (`Slender.exe`) staan de vanilla-bestanden ruw in de exe; alleen
   de loader-subset (±23 MB) gaat naar `%TEMP%\Slender-online`. De DLL serveert de rest
   (`sharedassets0.assets`, 100,7 MB) rechtstreeks uit de exe via de VFS-hooks. De launcher geeft de
   exe door met `--vfs-exe <pad>`. Zonder die optie (de losse mod-route via TwoFly) leest de game
@@ -109,6 +111,9 @@ tools/release.ps1           release-assets klaarzetten
   versienummer in het hoofdmenu, self-update.
 - v0.3.0 — VFS-hooks (repack-route), `--vfs-exe` + readiness-gate in de launcher, geforceerde
   ScreenManager-resolutie op een verse state, release met `slender-repack-stub-0.3.0.exe`.
+- v0.3.1 — live fixes: borderless venster echt randloos (stijl/rect hertoegepast op de eigenaar-
+  thread) en geen strepen meer in fullscreen (D3D9-mode-lijst alleen geldig geënumereerde modes;
+  ScreenManager-waarden altijd geforceerd bij lezen én schrijven).
 - Repack: lokaal `C:\DEV\GamesDev\slender\repack\` → `dist\Slender.exe` (één exe, geen .bin).
 
 Slender: The Eight Pages is een handelsmerk van de respectievelijke eigenaren. Dit is een

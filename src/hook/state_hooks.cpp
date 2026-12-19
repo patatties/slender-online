@@ -536,6 +536,7 @@ static INT_PTR WINAPI hDialogBoxParamW(HINSTANCE h, LPCWSTR tpl, HWND owner, DLG
     Log("DialogBoxParamW tpl=%p owner=%p -> SKIPPED (IDOK, launcher owns display settings)", (const void*)tpl, owner);
     return IDOK;
 }
+static int g_forcedResW = 0, g_forcedResH = 0, g_forcedMode = 0;
 static INT_PTR WINAPI hDialogBoxParamA(HINSTANCE h, LPCSTR tpl, HWND owner, DLGPROC proc, LPARAM lp) {
     if (!HookActive()) return oDialogBoxParamA(h, tpl, owner, proc, lp);
     Log("DialogBoxParamA tpl=%p owner=%p -> SKIPPED (IDOK, launcher owns display settings)", (const void*)tpl, owner);
@@ -580,7 +581,6 @@ static const wchar_t* kRegRoot = L"Software\\Parsec Productions\\Slender";
 // ScreenManager values Unity reads from PlayerPrefs at start are answered with the chosen
 // resolution/mode. Without this the game's initial D3DPRESENT_PARAMETERS (and therefore its UI
 // layout / Screen.width) is uninitialised garbage on a fresh state dir.
-static int g_forcedResW = 0, g_forcedResH = 0, g_forcedMode = 0; // mode 0 windowed, 1 borderless, 2 fullscreen
 static void LoadForcedDisplay() {
     wchar_t res[64] = L"", mode[32] = L"";
     if (GetEnvironmentVariableW(L"SLENDERMOD_RES", res, 64) > 0)
@@ -776,6 +776,24 @@ static LONG WINAPI hRegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD 
         auto it = g_reg.find(kl);
         std::wstring nl = name ? name : L"";
         for (auto& c : nl) c = towlower(c);
+        // v0.3.1: the launcher owns the display settings. These values are ALWAYS answered with
+        // the chosen resolution/mode, even when a stale/garbage value is stored (the skipped
+        // ScreenSelector dialog used to write uninitialised stack values into PlayerPrefs).
+        {
+            DWORD fv = 0;
+            if (ForcedScreenValue(nl, &fv)) {
+                if (type) *type = REG_DWORD;
+                if (cb) {
+                    if (!data) { *cb = 4; }
+                    else if (*cb < 4) { *cb = 4; return ERROR_MORE_DATA; }
+                    else { memcpy(data, &fv, 4); *cb = 4; }
+                }
+                Log("RegQueryValueExW %s\\\\%s -> HIT 4 bytes (fake, forced display %dx%d mode=%d)",
+                    WideToUtf8(fk->path).c_str(), WideToUtf8(name ? name : L"(default)").c_str(),
+                    g_forcedResW, g_forcedResH, g_forcedMode);
+                return ERROR_SUCCESS;
+            }
+        }
         if (it != g_reg.end()) {
             auto vit = it->second.values.find(nl);
             if (vit != it->second.values.end()) {
@@ -793,21 +811,6 @@ static LONG WINAPI hRegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD 
                 } else {
                     Log("RegQueryValueExW %s\\%s -> HIT %lu bytes (fake)", WideToUtf8(fk->path).c_str(), WideToUtf8(name ? name : L"(default)").c_str(), (unsigned long)v.data.size());
                 }
-                return ERROR_SUCCESS;
-            }
-        }
-        // launcher-owned display settings: answer the ScreenManager values with the chosen resolution
-        {
-            DWORD fv = 0;
-            if (ForcedScreenValue(nl, &fv)) {
-                if (type) *type = REG_DWORD;
-                if (cb) {
-                    if (!data) { *cb = 4; }
-                    else if (*cb < 4) { *cb = 4; return ERROR_MORE_DATA; }
-                    else { memcpy(data, &fv, 4); *cb = 4; }
-                }
-                Log("RegQueryValueExW %s\\%s -> HIT 4 bytes (fake, forced display %dx%d mode=%d)", WideToUtf8(fk->path).c_str(),
-                    WideToUtf8(name ? name : L"(default)").c_str(), g_forcedResW, g_forcedResH, g_forcedMode);
                 return ERROR_SUCCESS;
             }
         }
@@ -840,6 +843,23 @@ static LONG WINAPI hRegSetValueExW(HKEY h, LPCWSTR name, DWORD reserved, DWORD t
         if (data && cb) v.data.assign(data, data + cb);
         std::wstring nl = v.name;
         for (auto& c : nl) c = towlower(c);
+        // v0.3.1: never store the uninitialised ScreenSelector-dialog output for the ScreenManager
+        // values. Force them to the launcher's chosen resolution/mode so PlayerPrefs and anything
+        // that reads them later (UI layout) stay deterministic on every path and a fresh state.
+        {
+            DWORD fv = 0;
+            if (ForcedScreenValue(nl, &fv)) {
+                DWORD oldv = 0;
+                bool hadOld = v.type == REG_DWORD && v.data.size() >= 4;
+                if (hadOld) memcpy(&oldv, v.data.data(), 4);
+                v.type = REG_DWORD;
+                v.data.assign(4, 0);
+                memcpy(v.data.data(), &fv, 4);
+                Log("RegSetValueExW %s\\%s -> FORCED to %lu (launcher display %dx%d mode=%d; ignored %s%lu)",
+                    WideToUtf8(fk->path).c_str(), WideToUtf8(v.name).c_str(), (unsigned long)fv,
+                    g_forcedResW, g_forcedResH, g_forcedMode, hadOld ? "written " : "type=", hadOld ? oldv : type);
+            }
+        }
         rk.values[nl] = v;
         EnterCriticalSection(&g_regCs);
         RegSave();
