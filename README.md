@@ -23,7 +23,7 @@ bestanden van het spel aan te raken.
   is een echte D3D9-exclusieve mode met automatisch herstel van de desktopresolutie.
 - **Framerate**: standaard begrensd op de refresh rate van de monitor waar het venster op staat
   (QPC-pacer); de spelsnelheid verandert niet.
-- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.3.1`).
+- **Versienummer**: klein rechtsonder in het hoofdmenu (`SLENDER MOD V0.3.2`).
 - **State**: alles in `Documenten\My Games\Slender\` (`config\launcher.ini`,
   `config\playerprefs.txt`, `logs\`, `cache\`, `saves\`). Niets naast de exe, niets in het register.
 - **Self-update**: de launcher kijkt bij het starten naar de nieuwste release van
@@ -111,6 +111,8 @@ tools/release.ps1           release-assets klaarzetten
   versienummer in het hoofdmenu, self-update.
 - v0.3.0 — VFS-hooks (repack-route), `--vfs-exe` + readiness-gate in de launcher, geforceerde
   ScreenManager-resolutie op een verse state, release met `slender-repack-stub-0.3.0.exe`.
+- v0.3.2 — signed: `tools/release.ps1` signs our own programs before packing. The repack is `Slender.exe` (the signed starter of the
+  release) + `Slender.dat` (the game); the first start after the update splits the old big exe by a rename.
 - v0.3.1 — live fixes: borderless venster echt randloos (stijl/rect hertoegepast op de eigenaar-
   thread) en geen strepen meer in fullscreen (D3D9-mode-lijst alleen geldig geënumereerde modes;
   ScreenManager-waarden altijd geforceerd bij lezen én schrijven).

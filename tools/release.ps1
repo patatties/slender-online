@@ -8,7 +8,7 @@
 #   slender-repack-stub-<ver>.exe    stub-deel voor de repack self-update (onze eigen code; uit ..\work\repack-build)
 #   checksums.txt                    sha256 van elk asset (ook twofly.json en de zip)
 #   twofly.json                      manifest van deze versie
-param([string]$Out, [switch]$SkipBuild)
+param([string]$Out, [switch]$SkipBuild, [string]$SignTool = "C:\DEV\GamesDev\twofly\tools\sign.ps1")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $work = "$(Split-Path -Parent $root)\work"
@@ -24,6 +24,15 @@ if (-not $SkipBuild) {
 $build = "$work\build"
 if (-not (Test-Path "$build\slender_launcher.exe") -or -not (Test-Path "$build\slender_mod.dll")) {
     throw "build output ontbreekt in $build (draai eerst build.sh)"
+}
+
+# Our own programs are signed after the build and before anything is packed or hashed: every byte written to them later
+# breaks the signature.
+$own = @("$build\slender_launcher.exe", "$build\slender_mod.dll", "$work\repack-build\slender_stub.exe") | Where-Object { Test-Path $_ }
+$todo = @($own | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_).Status -ne "Valid" })
+if ($todo) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $SignTool @todo
+    if ($LASTEXITCODE) { throw "signing failed or is not set up (exit $LASTEXITCODE): no release without signatures" }
 }
 
 if (-not $Out) { $Out = "$work\release\$version" }

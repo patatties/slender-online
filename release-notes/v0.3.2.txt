@@ -1,0 +1,7 @@
+Slender Online mod v0.3.2
+
+- Our own programs are digitally signed.
+- The game now consists of two files: Slender.exe, a small signed starter, and Slender.dat with the game. The first
+  start after the update makes them by itself, without a download. Keep the two files together. Your shortcut to
+  Slender.exe keeps working.
+- Nothing changed in the game itself. Settings stay where they are.
