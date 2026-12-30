@@ -85,3 +85,12 @@ Geldt voor elke wijziging aan deze game, groot of klein (volledige uitleg:
 `C:\DEV\GamesDev\AGENTS.md` §8b). Leg vóór je begint vast in `work\notes\<onderwerp>.md` en in de
 commit-beschrijving, en voer het na de wijziging uit: doel, toets, bewijs. **Klaar = doel
 vastgelegd + toets uitgevoerd + bewijs geleverd.**
+
+## Prestaties: hoge fps, geen haperingen, weinig vertraging
+
+Kerneis voor elke game, op Windows én op de Mac (volledige eis, grenzen en meetwijze: `C:\DEV\GamesDev\AGENTS.md` 5.5).
+
+- Beeldbudget = 1000 / Hz van het scherm. p99 van de frametijd blijft daarbinnen; na het laden geen enkele frame boven 50 ms; hooguit 1 beeld in de wachtrij.
+- Nooit trager dan het origineel of de vorige release. Raakt een wijziging beeld, invoer, geluid, laden, hooks of runtime, meet dan vóór en na op dezelfde vaste route: 1% low, p95, p99 en langste frame, niet alleen de gemiddelde fps.
+- De mod kiest zelf de goede instellingen; de speler hoeft niets in te stellen. Meet eerst de oorzaak, repareer dan pas.
+- Leg de uitkomst vast in `work\notes\prestaties.md` van deze game.
