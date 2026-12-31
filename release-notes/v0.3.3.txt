@@ -1,0 +1,3 @@
+Slender Online mod v0.3.3
+
+Updates now check a signed list first and fall back to GitHub. A stalled server no longer keeps the game waiting indefinitely.
