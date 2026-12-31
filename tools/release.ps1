@@ -66,7 +66,7 @@ if (Test-Path $stub) {
 } else {
     Write-Warning "repack stub ontbreekt ($stub); slender-repack-stub-$version.exe wordt NIET meegenomen"
 }
-$assets += "twofly.json"
+$assets += "twofly.json", "release-notes-v$version.txt"
 
 # checksums.txt in sha256sum-formaat, over elk asset (ook twofly.json)
 $lines = $assets | ForEach-Object {
