@@ -87,6 +87,8 @@ Zet in `..\work\release\<versie>\` klaar (publiceert niets):
 
 Een GitHub-release is pas zichtbaar voor de updater als hij **niet** als prerelease of draft is
 gemarkeerd (`releases/latest`).
+Zet dezelfde release direct na de GitHub-release, nooit ervoor, op de ondertekende updatelijst:
+`python C:\DEV\GamesDev\_tools\r2\updates.py publish slender-online`.
 
 ## Bronindeling
 
@@ -95,7 +97,7 @@ VERSION                     semver van de mod
 twofly.json                 TwoFly-manifest (entry launcher/slender_launcher.exe)
 build.sh                    bouwt DLL + launcher (llvm-mingw i686)
 src/launcher/launcher.cpp   GUI-launcher, instellingen, injectie, testmodus
-src/launcher/update.cpp     self-update (GitHub releases, SHA-256, in-place exe-vervanging)
+src/launcher/update.cpp     self-update (ondertekende updatelijst, dan GitHub; SHA-256, in-place exe-vervanging)
 src/hook/state_hooks.cpp    bestands-, registry-, dialoog- en audiohooks
 src/hook/d3d9.cpp           D3D9/Ex-hooks, resoluties, venstermodi, pacer, overlay, screenshots
 src/hook/dllmain.cpp        DLL-init, DPI, crash-logging, detach

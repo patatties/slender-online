@@ -17,8 +17,8 @@ Launcher-flow:
 
 1. Instellingen lezen uit `Documenten\My Games\Slender\config\launcher.ini` (of `--state <dir>`).
 2. `.old`-launcher van een vorige self-update opruimen.
-3. Self-update (AGENTS §6): `GET https://api.github.com/repos/patatties/slender-online/releases/latest`
-   met 1,5 s timeout. Nieuwere versie → `checksums.txt`, `slender-mod-<ver>.zip` en (als de release
+3. Self-update (AGENTS §6): eerst de ondertekende updatelijst, anders `GET https://api.github.com/repos/patatties/slender-online/releases/latest`
+   (samen hooguit ongeveer 9 s wachten op stille of trage servers). Nieuwere versie → `checksums.txt`, `slender-mod-<ver>.zip` en (als de release
    die heeft) `slender-launcher-<ver>.exe` downloaden, elke SHA-256 verifiëren tegen
    `checksums.txt` (ontbrekende regel of mismatch = weigeren), zip uitpakken naar
    `cache\mod\<ver>\` (via `%SystemRoot%\System32\tar.exe`) en de launcher-exe in-place vervangen:

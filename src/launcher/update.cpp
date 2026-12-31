@@ -1,6 +1,7 @@
 // Self-updater of Slender Online (own code, AGENTS.md section 6).
 //
-// At start: GET <api>/repos/patatties/slender-online/releases/latest (short timeout ~3 s).
+// At start: the signed update list (common/updatelist.h), else GET <api>/repos/patatties/slender-online/releases/latest; the files
+// come from the same place. Silent or slow servers cost a start about 9 s at most, in all (common/webget.h).
 // Newer release -> download checksums.txt, the mod zip (slender-mod-<ver>.zip) and, when present,
 // the launcher exe (slender-launcher-<ver>.exe). Every asset's SHA-256 is verified against
 // checksums.txt (missing entry or mismatch = refuse, install nothing).
@@ -11,10 +12,11 @@
 #include "update.h"
 #include "../common/log.h"
 #include <windows.h>
-#include <winhttp.h>
+#include "../common/webget.h"
 #include <bcrypt.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -97,53 +99,14 @@ void RemoveTree(const std::wstring& dir) {
     RemoveDirectoryW(dir.substr(0, dir.size() - (dir.size() && (dir.back() == L'\\' || dir.back() == L'/') ? 1 : 0)).c_str());
 }
 
-// HTTP GET with short per-phase timeout. status = HTTP status (0 on network failure).
-bool HttpGet(const std::wstring& url, DWORD timeoutMs, std::string& body, DWORD& status, std::wstring& err, size_t maxBytes = 128u << 20) {
-    URL_COMPONENTS uc{sizeof uc};
-    wchar_t host[256], path[4096];
-    uc.lpszHostName = host; uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path; uc.dwUrlPathLength = 4096;
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) { err = L"bad url"; return false; }
-    HINTERNET ses = WinHttpOpen(L"slender-online-updater/" _CRT_WIDE(MOD_VERSION), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!ses) ses = WinHttpOpen(L"slender-online-updater/" _CRT_WIDE(MOD_VERSION), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!ses) { err = L"WinHttpOpen " + std::to_wstring(GetLastError()); return false; }
-    WinHttpSetTimeouts(ses, (int)timeoutMs, (int)timeoutMs, (int)timeoutMs, (int)timeoutMs);
-    HINTERNET con = WinHttpConnect(ses, host, uc.nPort, 0);
-    HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-                        : nullptr;
-    bool ok = false;
-    status = 0;
-    if (req) {
-        const wchar_t* hdr = L"User-Agent: slender-online-updater\r\nAccept: application/vnd.github+json, application/octet-stream\r\n";
-        if (WinHttpSendRequest(req, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr)) {
-            DWORD sz = sizeof status;
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                                &status, &sz, WINHTTP_NO_HEADER_INDEX);
-            ok = true;
-            for (;;) {
-                DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(req, &avail)) { ok = false; err = L"read " + std::to_wstring(GetLastError()); break; }
-                if (!avail) break;
-                size_t o = body.size();
-                if (o + avail > maxBytes) { ok = false; err = L"too large"; break; }
-                body.resize(o + avail);
-                DWORD got = 0;
-                if (!WinHttpReadData(req, &body[o], avail, &got)) { ok = false; err = L"read " + std::to_wstring(GetLastError()); break; }
-                body.resize(o + got);
-            }
-        } else {
-            err = L"send/receive " + std::to_wstring(GetLastError());
-        }
-    } else {
-        err = L"connect " + std::to_wstring(GetLastError());
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (con) WinHttpCloseHandle(con);
-    WinHttpCloseHandle(ses);
-    return ok;
+const wchar_t* kAgent = L"slender-online-updater/" _CRT_WIDE(MOD_VERSION);
+void ListLog(const char* fmt, ...) {
+    char b[512];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof b, fmt, a);
+    va_end(a);
+    UpdLog(b);
 }
 
 std::string Sha256Hex(const void* data, size_t size) {
@@ -346,17 +309,15 @@ UpdateResult RunUpdater(const UpdateOptions& o) {
     std::wstring base = o.apiBase;
     while (!base.empty() && base.back() == L'/') base.pop_back();
     std::wstring url = base + L"/repos/patatties/slender-online/releases/latest";
-    std::string body;
-    DWORD status = 0;
-    std::wstring err;
+    webget::Answer a;
     DWORD t0 = GetTickCount();
-    if (!HttpGet(url, 1500, body, status, err)) {
-        UpdLog("GitHub not reachable (" + WideToUtf8(err) + " after " + std::to_string(GetTickCount() - t0) +
-               " ms); starting current version");
+    if (!webget::Latest(o.stateDir + L"\\cache", url, base != UpdateOptions().apiBase, kAgent, ListLog, a)) {
+        if (a.status == 404) UpdLog("no release published yet (404); starting current version");
+        else if (a.ok) UpdLog("HTTP " + std::to_string(a.status) + "; starting current version");
+        else UpdLog("no answer (error " + std::to_string(a.error) + " after " + std::to_string(GetTickCount() - t0) + " ms); starting current version");
         return {UpdateStatus::Offline, 0};
     }
-    if (status == 404) { UpdLog("no release published yet (404); starting current version"); return {UpdateStatus::Offline, 0}; }
-    if (status != 200) { UpdLog("HTTP " + std::to_string(status) + "; starting current version"); return {UpdateStatus::Offline, 0}; }
+    const std::string body = a.body;
     std::string tag = JsonStringAt(body, 0, "tag_name");
     int rel[3];
     if (tag.empty() || !CoreVersion(tag, rel)) { UpdLog("no usable tag_name in the release response"); return {UpdateStatus::Offline, 0}; }
@@ -383,19 +344,19 @@ UpdateResult RunUpdater(const UpdateOptions& o) {
     if (sumsName.empty()) { UpdLog("release has no checksums.txt: REFUSED, nothing installed"); return {UpdateStatus::Failed, 1}; }
     if (zipName.empty() && launcherName.empty()) { UpdLog("release has no mod zip or launcher asset; nothing to install"); return {UpdateStatus::Failed, 1}; }
 
-    auto download = [&](const std::string& name, std::string& out, DWORD timeoutMs) -> bool {
+    auto download = [&](const std::string& name, std::string& out) -> bool {
         out.clear();
-        DWORD st = 0;
-        std::wstring e;
-        if (!HttpGet(Widen(assets[name]), timeoutMs, out, st, e) || st != 200) {
-            UpdLog("download of " + name + " failed (" + WideToUtf8(e) + ", HTTP " + std::to_string(st) + ")");
+        webget::Answer f;
+        if (!webget::File(Widen(assets[name]), 128u << 20, name == sumsName, kAgent, ListLog, f)) {
+            UpdLog("download of " + name + " failed (error " + std::to_string(f.error) + ", HTTP " + std::to_string(f.status) + ")");
             return false;
         }
+        out = std::move(f.body);
         return true;
     };
 
     std::string sumsText;
-    if (!download(sumsName, sumsText, 10000)) return {UpdateStatus::Failed, 1};
+    if (!download(sumsName, sumsText)) return {UpdateStatus::Failed, 1};
     auto sums = ParseChecksums(sumsText);
 
     std::wstring cacheDir = o.stateDir + L"\\cache";
@@ -422,7 +383,7 @@ UpdateResult RunUpdater(const UpdateOptions& o) {
     bool modOk = false;
     if (!zipName.empty()) {
         std::string zipData;
-        if (!download(zipName, zipData, 60000)) return {UpdateStatus::Failed, 1};
+        if (!download(zipName, zipData)) return {UpdateStatus::Failed, 1};
         if (!verify(zipName, zipData)) return {UpdateStatus::Failed, 1};
         std::wstring zipPath = updDir + L"\\" + Widen(zipName);
         if (!WriteFileAll(zipPath, zipData.data(), zipData.size())) { UpdLog("cannot write " + WideToUtf8(zipPath)); return {UpdateStatus::Failed, 1}; }
@@ -443,7 +404,7 @@ UpdateResult RunUpdater(const UpdateOptions& o) {
     // 2. Launcher exe asset -> in-place replacement + restart
     if (!launcherName.empty()) {
         std::string exeData;
-        if (!download(launcherName, exeData, 60000)) return modOk ? UpdateResult{UpdateStatus::Updated, 0} : UpdateResult{UpdateStatus::Failed, 1};
+        if (!download(launcherName, exeData)) return modOk ? UpdateResult{UpdateStatus::Updated, 0} : UpdateResult{UpdateStatus::Failed, 1};
         if (!verify(launcherName, exeData)) return modOk ? UpdateResult{UpdateStatus::Updated, 0} : UpdateResult{UpdateStatus::Failed, 1};
         if (!HasPeHeader(exeData)) {
             UpdLog("launcher asset is not a PE executable: REFUSED");

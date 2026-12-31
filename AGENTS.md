@@ -54,8 +54,8 @@ staan in `C:\DEV\GamesDev\AGENTS.md`; die gaan altijd voor.
 - **Versie:** `VERSION` is de semver van de mod; de launcher toont hem in het venster, in de
   exe-resource (FileVersion/ProductVersion) en de DLL tekent `SLENDER MOD V<versie>` klein
   rechtsonder in het hoofdmenu.
-- **Self-update:** de launcher en de repack-stub kijken bij het starten naar `releases/latest` van
-  `patatties/slender-online`, verifiëren SHA-256 via `checksums.txt` en passen de mod (en stub) toe.
+- **Self-update:** de launcher en de repack-stub kijken bij het starten eerst op de ondertekende
+  updatelijst (`src/common/updatelist.h`), dan naar `releases/latest` van `patatties/slender-online`, verifiëren SHA-256 via `checksums.txt` en passen de mod (en stub) toe.
   De release-assets heten `slender-mod-<ver>.zip`, `slender-launcher-<ver>.exe`,
   `slender-repack-stub-<ver>.exe`, `checksums.txt`, `twofly.json` en `release-notes-<ver>.txt`; die
   namen liggen vast in `src/launcher/update.cpp` en `tools/release.ps1`.
